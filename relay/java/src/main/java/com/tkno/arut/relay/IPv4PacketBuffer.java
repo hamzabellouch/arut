@@ -22,6 +22,8 @@ import java.nio.channels.ReadableByteChannel;
 
 public class IPv4PacketBuffer {
 
+    private static final String TAG = IPv4PacketBuffer.class.getSimpleName();
+
     private final ByteBuffer buffer = ByteBuffer.allocate(IPv4Packet.MAX_PACKET_LENGTH);
 
     public int readFrom(ReadableByteChannel channel) throws IOException {
@@ -30,10 +32,24 @@ public class IPv4PacketBuffer {
 
     @SuppressWarnings("checkstyle:MagicNumber")
     private int getAvailablePacketLength() {
+        int version = IPv4Header.readVersion(buffer);
+        if (version == -1) {
+            return 0;
+        }
+        if (version != 4) {
+            Log.d(TAG, "Unsupported packet received, IP version is: " + version + " (clearing buffer)");
+            // Mark all buffered bytes consumed so the caller's compact() resets position=0, limit=capacity.
+            buffer.position(buffer.limit());
+            return 0;
+        }
         int length = IPv4Header.readLength(buffer);
-        assert length == -1 || IPv4Header.readVersion(buffer) == 4 : "This function must not be called when the packet is not IPv4";
         if (length == -1) {
             // no packet
+            return 0;
+        }
+        if (length < 20) {
+            Log.w(TAG, "Malformed IPv4 packet (totalLength=" + length + "), clearing buffer");
+            buffer.position(buffer.limit());
             return 0;
         }
         if (length > buffer.remaining()) {

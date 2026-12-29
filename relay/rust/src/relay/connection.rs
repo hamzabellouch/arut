@@ -40,51 +40,75 @@ pub trait Connection {
     fn is_closed(&self) -> bool;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConnectionId {
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConnectionKey {
     protocol: Protocol,
     source_ip: u32,
     source_port: u16,
     destination_ip: u32,
     destination_port: u16,
-    id_string: String,
 }
 
-impl ConnectionId {
+impl ConnectionKey {
     pub fn from_headers(
         ipv4_header_data: &Ipv4HeaderData,
         transport_header_data: &TransportHeaderData,
     ) -> Self {
-        let source_ip = ipv4_header_data.source();
-        let source_port = transport_header_data.source_port();
-        let destination_ip = ipv4_header_data.destination();
-        let destination_port = transport_header_data.destination_port();
-        let id_string = format!(
-            "{} -> {}",
-            net::to_socket_addr(source_ip, source_port),
-            net::to_socket_addr(destination_ip, destination_port)
-        );
         Self {
             protocol: ipv4_header_data.protocol(),
-            source_ip,
-            source_port,
-            destination_ip,
-            destination_port,
-            id_string,
+            source_ip: ipv4_header_data.source(),
+            source_port: transport_header_data.source_port(),
+            destination_ip: ipv4_header_data.destination(),
+            destination_port: transport_header_data.destination_port(),
         }
     }
 
     pub fn protocol(&self) -> Protocol {
         self.protocol
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionId {
+    key: ConnectionKey,
+    id_string: String,
+}
+
+impl ConnectionId {
+    pub fn from_key(key: ConnectionKey) -> Self {
+        let id_string = format!(
+            "{} -> {}",
+            net::to_socket_addr(key.source_ip, key.source_port),
+            net::to_socket_addr(key.destination_ip, key.destination_port)
+        );
+        Self { key, id_string }
+    }
+
+    pub fn from_headers(
+        ipv4_header_data: &Ipv4HeaderData,
+        transport_header_data: &TransportHeaderData,
+    ) -> Self {
+        Self::from_key(ConnectionKey::from_headers(
+            ipv4_header_data,
+            transport_header_data,
+        ))
+    }
+
+    pub fn key(&self) -> ConnectionKey {
+        self.key
+    }
+
+    pub fn protocol(&self) -> Protocol {
+        self.key.protocol
+    }
 
     pub fn rewritten_destination(&self) -> SocketAddrV4 {
-        let ip = if self.destination_ip == LOCALHOST_FORWARD {
+        let ip = if self.key.destination_ip == LOCALHOST_FORWARD {
             LOCALHOST
         } else {
-            self.destination_ip
+            self.key.destination_ip
         };
-        net::to_socket_addr(ip, self.destination_port)
+        net::to_socket_addr(ip, self.key.destination_port)
     }
 }
 

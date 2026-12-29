@@ -61,7 +61,9 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
 
     private final SocketChannel channel;
     private final SelectionKey selectionKey;
+    private final RelayStats stats;
     private int interests;
+    private boolean disconnected;
 
     private State state;
     private int synSequenceNumber;
@@ -73,7 +75,13 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     private int clientWindow;
 
     public TCPConnection(ConnectionId id, Client client, Selector selector, IPv4Header ipv4Header, TCPHeader tcpHeader) throws IOException {
+        this(id, client, selector, ipv4Header, tcpHeader, new RelayStats(0));
+    }
+
+    public TCPConnection(ConnectionId id, Client client, Selector selector, IPv4Header ipv4Header,
+                         TCPHeader tcpHeader, RelayStats stats) throws IOException {
         super(id, client);
+        this.stats = stats;
 
         TCPHeader shrinkedTcpHeader = tcpHeader.copy();
         shrinkedTcpHeader.shrinkOptions(); // no TCP options
@@ -99,11 +107,17 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
         // set the initial value now so that they won't need to be updated
         interests = SelectionKey.OP_CONNECT;
         selectionKey = channel.register(selector, interests, selectionHandler);
+        stats.incTcp();
     }
 
     @Override
     public void disconnect() {
-        logi(TAG, "Close");
+        if (disconnected) {
+            return;
+        }
+        disconnected = true;
+        stats.decTcp();
+        logd(TAG, "Close");
         selectionKey.cancel();
         try {
             channel.close();
@@ -192,7 +206,7 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
     }
 
     private SocketChannel createChannel() throws IOException {
-        logi(TAG, "Open");
+        logd(TAG, "Open");
         SocketChannel socketChannel = SocketChannel.open();
         socketChannel.configureBlocking(false);
         socketChannel.connect(getRewrittenDestination());
@@ -223,9 +237,28 @@ public class TCPConnection extends AbstractConnection implements PacketSource {
         int packetSequenceNumber = tcpHeader.getSequenceNumber();
         int expectedPacket = acknowledgementNumber + clientToNetwork.size();
         if (packetSequenceNumber != expectedPacket) {
-            // ignore packet already received or out-of-order, retransmission is already managed by both sides
-            logw(TAG, "Ignoring packet " + packetSequenceNumber + " (acking " + tcpHeader.getAcknowledgementNumber() + "); expecting "
-                    + expectedPacket + "; flags=" + tcpHeader.getFlags());
+            // Accept RST aborting a pending SYN (seq == ISN) or racing with SYN-ACK (seq == expected - 1, ack == 0).
+            if (tcpHeader.isRst()
+                    && ((state == State.SYN_SENT && packetSequenceNumber == synSequenceNumber)
+                        || (packetSequenceNumber == expectedPacket - 1
+                            && tcpHeader.getAcknowledgementNumber() == 0))) {
+                logd(TAG, "Received RST " + packetSequenceNumber + " during handshake/teardown, closing");
+                close();
+                return;
+            }
+            boolean isKeepAlive = packetSequenceNumber == expectedPacket - 1
+                    && tcpHeader.isAck()
+                    && !tcpHeader.isSyn()
+                    && !tcpHeader.isFin()
+                    && !tcpHeader.isRst()
+                    && packet.getPayloadLength() == 0;
+            if (isKeepAlive) {
+                logd(TAG, "Ignoring TCP keep-alive probe " + packetSequenceNumber);
+            } else {
+                // ignore packet already received or out-of-order, retransmission is already managed by both sides
+                logw(TAG, "Ignoring packet " + packetSequenceNumber + " (acking " + tcpHeader.getAcknowledgementNumber() + "); expecting "
+                        + expectedPacket + "; flags=" + tcpHeader.getFlags());
+            }
             return;
         }
 

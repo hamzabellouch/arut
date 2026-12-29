@@ -2,7 +2,7 @@ apply plugin: 'checkstyle'
 check.dependsOn 'checkstyle'
 
 checkstyle {
-    toolVersion = '10.18.2'
+    toolVersion = '14.6.0'
 }
 
 task checkstyle(type: Checkstyle) {

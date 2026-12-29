@@ -42,3 +42,12 @@ target/
 captures/
 .externalNativeBuild/
 .cxx/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Local env & external signing configs
+.env
+.env.*
+signing.properties

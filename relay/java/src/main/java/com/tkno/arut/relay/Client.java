@@ -36,6 +36,7 @@ public class Client {
     private final SocketChannel clientChannel;
     private final SelectionKey selectionKey;
     private final CloseListener<Client> closeListener;
+    private final RelayStats stats;
     private int interests;
 
     private final IPv4PacketBuffer clientToNetwork = new IPv4PacketBuffer();
@@ -48,9 +49,15 @@ public class Client {
     private ByteBuffer pendingIdBuffer;
 
     public Client(Selector selector, SocketChannel clientChannel, CloseListener<Client> closeListener) throws ClosedChannelException {
+        this(selector, clientChannel, closeListener, new RelayStats(0));
+    }
+
+    public Client(Selector selector, SocketChannel clientChannel, CloseListener<Client> closeListener,
+                  RelayStats stats) throws ClosedChannelException {
         id = nextId++;
         this.clientChannel = clientChannel;
-        router = new Router(this, selector);
+        this.stats = stats;
+        router = new Router(this, selector, stats);
         pendingIdBuffer = createIntBuffer(id);
 
         SelectionHandler selectionHandler = (selectionKey) -> {
@@ -120,7 +127,11 @@ public class Client {
 
     private boolean write() {
         try {
-            return networkToClient.writeTo(clientChannel) != -1;
+            int w = networkToClient.writeTo(clientChannel);
+            if (w > 0) {
+                stats.addDownloadBytes(w);
+            }
+            return w != -1;
         } catch (IOException e) {
             Log.e(TAG, "Cannot write", e);
             return false;
@@ -153,6 +164,7 @@ public class Client {
     private void pushToNetwork() {
         IPv4Packet packet;
         while ((packet = clientToNetwork.asIPv4Packet()) != null) {
+            stats.addUploadPacket(packet.getRawLength());
             router.sendToNetwork(packet);
             clientToNetwork.next();
         }
@@ -187,6 +199,7 @@ public class Client {
             return false;
         }
         networkToClient.readFrom(packet.getRaw());
+        stats.addDownloadPacket();
         updateInterests();
         return true;
     }

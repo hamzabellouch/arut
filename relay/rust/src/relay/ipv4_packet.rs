@@ -26,17 +26,21 @@ pub struct Ipv4Packet<'a> {
 }
 
 impl<'a> Ipv4Packet<'a> {
-    pub fn parse(raw: &'a mut [u8]) -> Self {
-        let ipv4_header_data = Ipv4HeaderData::parse(raw);
-        let transport_header_data = {
-            let payload = &raw[ipv4_header_data.header_length() as usize..];
-            TransportHeaderData::parse(ipv4_header_data.protocol(), payload)
-        };
-        Self {
-            raw: &mut raw[..ipv4_header_data.total_length() as usize],
+    pub fn parse(raw: &'a mut [u8]) -> Option<Self> {
+        let ipv4_header_data = Ipv4HeaderData::parse(raw)?;
+        let total_length = usize::from(ipv4_header_data.total_length());
+        let header_length = usize::from(ipv4_header_data.header_length());
+        if total_length > raw.len() {
+            return None;
+        }
+        let packet_raw = &mut raw[..total_length];
+        let transport_header_data =
+            TransportHeaderData::parse(ipv4_header_data.protocol(), &packet_raw[header_length..]);
+        Some(Self {
+            raw: packet_raw,
             ipv4_header_data,
             transport_header_data,
-        }
+        })
     }
 
     pub fn new(
@@ -255,7 +259,7 @@ mod tests {
     #[test]
     fn parse_headers() {
         let raw = &mut create_packet()[..];
-        let ipv4_packet = Ipv4Packet::parse(raw);
+        let ipv4_packet = Ipv4Packet::parse(raw).unwrap();
 
         {
             let ipv4_header = ipv4_packet.ipv4_header();
@@ -279,7 +283,7 @@ mod tests {
     #[test]
     fn payload() {
         let raw = &mut create_packet()[..];
-        let ipv4_packet = Ipv4Packet::parse(raw);
+        let ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         assert_eq!([0x11, 0x22, 0x33, 0x44], ipv4_packet.payload().unwrap());
     }
 }

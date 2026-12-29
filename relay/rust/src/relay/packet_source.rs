@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-use super::ipv4_packet::Ipv4Packet;
 use super::selector::Selector;
 
 /// Source that may produce packets.
@@ -27,6 +26,6 @@ use super::selector::Selector;
 ///
 /// It is implemented by `TcpConnection`.
 pub trait PacketSource {
-    fn get(&mut self) -> Option<Ipv4Packet>;
+    fn get(&mut self) -> Option<&[u8]>;
     fn next(&mut self, selector: &mut Selector);
 }

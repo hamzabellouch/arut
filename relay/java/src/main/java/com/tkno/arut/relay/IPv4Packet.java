@@ -22,6 +22,12 @@ public class IPv4Packet {
 
     private static final String TAG = IPv4Packet.class.getSimpleName();
 
+    private static final int MIN_TCP_HEADER_LENGTH = 20;
+    private static final int MIN_UDP_HEADER_LENGTH = 8;
+    private static final int TCP_DATA_OFFSET_POS = 12;
+    private static final int TCP_DATA_OFFSET_MASK = 0xf000;
+    private static final int TCP_DATA_OFFSET_SHIFT = 10;
+
     @SuppressWarnings("checkstyle:MagicNumber")
     public static final int MAX_PACKET_LENGTH = 1 << 16; // packet length is stored on 16 bits
 
@@ -43,8 +49,33 @@ public class IPv4Packet {
             transportHeader = null;
             return;
         }
-        transportHeader = createTransportHeader();
+        if (ipv4Header.getTotalLength() > raw.limit()) {
+            Log.w(TAG, "Truncated IPv4 packet");
+            transportHeader = null;
+            return;
+        }
         raw.limit(ipv4Header.getTotalLength());
+        int transportLen = raw.limit() - ipv4Header.getHeaderLength();
+        IPv4Header.Protocol protocol = ipv4Header.getProtocol();
+        if (protocol == IPv4Header.Protocol.TCP) {
+            if (transportLen < MIN_TCP_HEADER_LENGTH) {
+                Log.w(TAG, "Truncated TCP header (" + transportLen + " bytes)");
+                transportHeader = null;
+                return;
+            }
+            int dataOffsetBytes = (raw.getShort(ipv4Header.getHeaderLength() + TCP_DATA_OFFSET_POS)
+                    & TCP_DATA_OFFSET_MASK) >>> TCP_DATA_OFFSET_SHIFT;
+            if (dataOffsetBytes < MIN_TCP_HEADER_LENGTH || dataOffsetBytes > transportLen) {
+                Log.w(TAG, "Malformed TCP header length (" + dataOffsetBytes + " bytes)");
+                transportHeader = null;
+                return;
+            }
+        } else if (protocol == IPv4Header.Protocol.UDP && transportLen < MIN_UDP_HEADER_LENGTH) {
+            Log.w(TAG, "Truncated UDP header (" + transportLen + " bytes)");
+            transportHeader = null;
+            return;
+        }
+        transportHeader = createTransportHeader();
     }
 
     public boolean isValid() {

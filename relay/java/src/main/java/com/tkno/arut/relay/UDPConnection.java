@@ -32,12 +32,20 @@ public class UDPConnection extends AbstractConnection {
 
     private final DatagramChannel channel;
     private final SelectionKey selectionKey;
+    private final RelayStats stats;
     private int interests;
+    private boolean disconnected;
 
     private long idleSince;
 
     public UDPConnection(ConnectionId id, Client client, Selector selector, IPv4Header ipv4Header, UDPHeader udpHeader) throws IOException {
+        this(id, client, selector, ipv4Header, udpHeader, new RelayStats(0));
+    }
+
+    public UDPConnection(ConnectionId id, Client client, Selector selector, IPv4Header ipv4Header,
+                         UDPHeader udpHeader, RelayStats stats) throws IOException {
         super(id, client);
+        this.stats = stats;
 
         networkToClient = new Packetizer(ipv4Header, udpHeader);
         networkToClient.getResponseIPv4Header().swapSourceAndDestination();
@@ -58,6 +66,7 @@ public class UDPConnection extends AbstractConnection {
         channel = createChannel();
         interests = SelectionKey.OP_READ;
         selectionKey = channel.register(selector, interests, selectionHandler);
+        stats.incUdp();
     }
 
     @Override
@@ -71,7 +80,12 @@ public class UDPConnection extends AbstractConnection {
 
     @Override
     public void disconnect() {
-        logi(TAG, "Close");
+        if (disconnected) {
+            return;
+        }
+        disconnected = true;
+        stats.decUdp();
+        logd(TAG, "Close");
         selectionKey.cancel();
         try {
             channel.close();
@@ -86,7 +100,7 @@ public class UDPConnection extends AbstractConnection {
     }
 
     private DatagramChannel createChannel() throws IOException {
-        logi(TAG, "Open");
+        logd(TAG, "Open");
         DatagramChannel datagramChannel = DatagramChannel.open();
         datagramChannel.configureBlocking(false);
         datagramChannel.connect(getRewrittenDestination());

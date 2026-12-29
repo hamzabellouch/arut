@@ -29,7 +29,7 @@ pub struct Ipv4PacketBuffer {
 impl Ipv4PacketBuffer {
     pub fn new() -> Self {
         Self {
-            buf: ByteBuffer::new(MAX_PACKET_LENGTH),
+            buf: ByteBuffer::new(2 * MAX_PACKET_LENGTH),
         }
     }
 
@@ -37,28 +37,48 @@ impl Ipv4PacketBuffer {
         self.buf.read_from(source)
     }
 
-    fn available_packet_length(&self) -> Option<u16> {
+    fn available_packet_length(&mut self) -> Option<u16> {
         let data = self.buf.peek();
         trace!("Parse packet: {}", binary::build_packet_string(data));
-        if let Some((version, length)) = ipv4_header::peek_version_length(data) {
-            assert!(version == 4, "Not an Ipv4 packet, version={}", version);
-            if length as usize <= data.len() {
-                // full packet available
-                Some(length)
-            } else {
-                // no full packet available
-                None
-            }
+        let (version, header_length, total_length) =
+            ipv4_header::peek_version_header_total_length(data)?;
+        if version != 4 {
+            warn!(
+                "Unsupported packet received, IP version is: {} (clearing buffer)",
+                version
+            );
+            self.buf.clear();
+            return None;
+        }
+        if header_length < ipv4_header::MIN_IPV4_HEADER_LENGTH
+            || total_length < u16::from(header_length)
+        {
+            warn!(
+                "Malformed IPv4 packet (ihl={} bytes, total_length={}), clearing buffer",
+                header_length, total_length
+            );
+            self.buf.clear();
+            return None;
+        }
+        if usize::from(total_length) <= data.len() {
+            // full packet available
+            Some(total_length)
         } else {
-            // no packet
+            // no full packet available
             None
         }
     }
 
-    pub fn as_ipv4_packet(&mut self) -> Option<Ipv4Packet> {
-        if self.available_packet_length().is_some() {
-            let data = self.buf.peek_mut();
-            Some(Ipv4Packet::parse(data))
+    pub fn as_ipv4_packet(&mut self) -> Option<Ipv4Packet<'_>> {
+        if let Some(length) = self.available_packet_length() {
+            let len = usize::from(length);
+            if ipv4_header::Ipv4HeaderData::parse(&self.buf.peek()[..len]).is_none() {
+                warn!("Dropping malformed IPv4 packet ({} bytes)", length);
+                self.buf.consume(len);
+                return None;
+            }
+            let data = &mut self.buf.peek_mut()[..len];
+            Ipv4Packet::parse(data)
         } else {
             None
         }
@@ -66,10 +86,9 @@ impl Ipv4PacketBuffer {
 
     pub fn next(&mut self) {
         // remove the packet in front of the buffer
-        let length = self
-            .available_packet_length()
-            .expect("next() called while there was no packet") as usize;
-        self.buf.consume(length);
+        if let Some(length) = self.available_packet_length() {
+            self.buf.consume(usize::from(length));
+        }
     }
 }
 
@@ -212,5 +231,48 @@ mod tests {
         packet_buffer.next();
 
         assert!(packet_buffer.as_ipv4_packet().is_none());
+    }
+
+    #[test]
+    fn handles_malformed_and_non_ipv4_packets_without_panicking() {
+        let cases: &[&[u8]] = &[
+            &[0x60, 0x00, 0x00, 0x28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[0x45, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[0x40, 0x00, 0x00, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[0x4F, 0x00, 0x00, 0x28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[0x45, 0x00, 0x00, 0x0A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ];
+        for raw in cases {
+            let mut packet_buffer = Ipv4PacketBuffer::new();
+            let mut cursor = io::Cursor::new(*raw);
+            packet_buffer.read_from(&mut cursor).unwrap();
+            assert!(packet_buffer.as_ipv4_packet().is_none());
+            assert!(packet_buffer.buf.peek().is_empty());
+        }
+
+        // Truncated TCP header (total_length=24) must parse as invalid without panicking
+        let mut raw = vec![0u8; 24];
+        raw[0] = 0x45;
+        raw[2] = 0;
+        raw[3] = 24;
+        raw[9] = 6;
+        let mut packet_buffer = Ipv4PacketBuffer::new();
+        let mut cursor = io::Cursor::new(raw);
+        packet_buffer.read_from(&mut cursor).unwrap();
+        let pkt = packet_buffer.as_ipv4_packet().unwrap();
+        assert!(!pkt.is_valid());
+
+        // TCP data_offset=0 (header len < 20) must parse as invalid without panicking
+        let mut raw = vec![0u8; 40];
+        raw[0] = 0x45;
+        raw[2] = 0;
+        raw[3] = 40;
+        raw[9] = 6;
+        let mut packet_buffer = Ipv4PacketBuffer::new();
+        let mut cursor = io::Cursor::new(raw);
+        packet_buffer.read_from(&mut cursor).unwrap();
+        let pkt = packet_buffer.as_ipv4_packet().unwrap();
+        assert!(!pkt.is_valid());
     }
 }

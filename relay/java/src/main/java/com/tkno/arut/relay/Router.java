@@ -27,18 +27,30 @@ public class Router {
 
     private final Client client;
     private final Selector selector;
+    private final RelayStats stats;
 
     // there are typically only few connections per client, HashMap would be less efficient
     private final List<Connection> connections = new ArrayList<>();
 
     public Router(Client client, Selector selector) {
+        this(client, selector, new RelayStats(0));
+    }
+
+    public Router(Client client, Selector selector, RelayStats stats) {
         this.client = client;
         this.selector = selector;
+        this.stats = stats;
     }
 
     public void sendToNetwork(IPv4Packet packet) {
         if (!packet.isValid()) {
-            Log.w(TAG, "Dropping invalid packet");
+            IPv4Header header = packet.getIpv4Header();
+            if (header != null && !header.isMalformed() && !header.isSupported()) {
+                Log.d(TAG, "Ignoring unsupported packet (version=" + header.getVersion()
+                        + ", protocol=" + header.getRawProtocol() + ")");
+            } else {
+                Log.w(TAG, "Dropping invalid packet");
+            }
             if (Log.isVerboseEnabled()) {
                 Log.v(TAG, Binary.buildPacketString(packet.getRaw()));
             }
@@ -46,7 +58,9 @@ public class Router {
         }
         try {
             Connection connection = getConnection(packet.getIpv4Header(), packet.getTransportHeader());
-            connection.sendToNetwork(packet);
+            if (connection != null) {
+                connection.sendToNetwork(packet);
+            }
         } catch (IOException e) {
             Log.e(TAG, "Cannot create connection, dropping packet", e);
         }
@@ -57,7 +71,9 @@ public class Router {
         Connection connection = find(id);
         if (connection == null) {
             connection = createConnection(id, ipv4Header, transportHeader);
-            connections.add(connection);
+            if (connection != null) {
+                connections.add(connection);
+            }
         }
         return connection;
     }
@@ -65,12 +81,35 @@ public class Router {
     private Connection createConnection(ConnectionId id, IPv4Header ipv4Header, TransportHeader transportHeader) throws IOException {
         IPv4Header.Protocol protocol = id.getProtocol();
         if (protocol == IPv4Header.Protocol.UDP) {
-            return new UDPConnection(id, client, selector, ipv4Header, (UDPHeader) transportHeader);
+            return new UDPConnection(id, client, selector, ipv4Header, (UDPHeader) transportHeader, stats);
         }
         if (protocol == IPv4Header.Protocol.TCP) {
-            return new TCPConnection(id, client, selector, ipv4Header, (TCPHeader) transportHeader);
+            TCPHeader tcpHeader = (TCPHeader) transportHeader;
+            if (!tcpHeader.isSyn()) {
+                Log.d(TAG, id + " Ignoring stray non-SYN TCP packet (flags=" + tcpHeader.getFlags() + ")");
+                sendStatelessRst(ipv4Header, tcpHeader);
+                return null;
+            }
+            return new TCPConnection(id, client, selector, ipv4Header, tcpHeader, stats);
         }
         throw new UnsupportedOperationException("Unsupported protocol: " + protocol);
+    }
+
+    private void sendStatelessRst(IPv4Header ipv4Header, TCPHeader tcpHeader) {
+        if (tcpHeader.isRst()) {
+            return;
+        }
+        TCPHeader shrinkedTcpHeader = tcpHeader.copy();
+        shrinkedTcpHeader.shrinkOptions();
+        Packetizer packetizer = new Packetizer(ipv4Header, shrinkedTcpHeader);
+        packetizer.getResponseIPv4Header().swapSourceAndDestination();
+        TCPHeader rstHeader = (TCPHeader) packetizer.getResponseTransportHeader();
+        rstHeader.swapSourceAndDestination();
+        rstHeader.setSequenceNumber(tcpHeader.getAcknowledgementNumber());
+        rstHeader.setAcknowledgementNumber(0);
+        rstHeader.setFlags(TCPHeader.FLAG_RST);
+        IPv4Packet rstPacket = packetizer.packetizeEmptyPayload();
+        client.sendToClient(rstPacket);
     }
 
     private Connection find(ConnectionId id) {

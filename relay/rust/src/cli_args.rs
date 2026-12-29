@@ -35,7 +35,7 @@ impl CommandLineArguments {
         let mut serial = None;
         let mut dns_servers = None;
         let mut routes = None;
-        let mut port = 0;
+        let mut port = None;
 
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
@@ -59,31 +59,32 @@ impl CommandLineArguments {
                     return Err(String::from("Missing -r parameter"));
                 }
             } else if (accepted_parameters & PARAM_PORT) != 0 && "-p" == arg {
-                if port != 0 {
+                if port.is_some() {
                     return Err(String::from("Port already set"));
                 }
                 if let Some(value) = iter.next() {
-                    port = value.into().parse().unwrap();
-                    if port == 0 {
-                        return Err(String::from("Invalid port: 0"));
+                    let raw_port = value.into();
+                    match raw_port.parse::<u16>() {
+                        Ok(0) => return Err(String::from("Invalid port: 0")),
+                        Ok(p) => port = Some(p),
+                        Err(_) => return Err(format!("Invalid port: \"{}\"", raw_port)),
                     }
                 } else {
                     return Err(String::from("Missing -p parameter"));
                 }
+            } else if arg.starts_with('-') {
+                return Err(format!("Unknown option: \"{}\"", arg));
             } else if (accepted_parameters & PARAM_SERIAL) != 0 && serial.is_none() {
                 serial = Some(arg);
             } else {
                 return Err(format!("Unexpected argument: \"{}\"", arg));
             }
         }
-        if port == 0 {
-            port = DEFAULT_PORT;
-        }
         Ok(Self {
             serial,
             dns_servers,
             routes,
-            port,
+            port: port.unwrap_or(DEFAULT_PORT),
         })
     }
 
@@ -177,5 +178,22 @@ mod tests {
     fn test_no_routes_parameter() {
         let raw_args = vec!["-r"];
         assert!(CommandLineArguments::parse(ACCEPT_ALL, raw_args).is_err());
+    }
+
+    #[test]
+    fn test_invalid_port_values() {
+        let accept = PARAM_PORT | PARAM_SERIAL;
+        assert!(CommandLineArguments::parse(accept, vec!["-p", "abc"]).is_err());
+        assert!(CommandLineArguments::parse(accept, vec!["-p", "99999"]).is_err());
+        assert!(CommandLineArguments::parse(accept, vec!["-p", "0"]).is_err());
+        assert!(CommandLineArguments::parse(accept, vec!["-p", "8080", "-p", "8081"]).is_err());
+        let ok = CommandLineArguments::parse(accept, vec!["-p", "12345"]).unwrap();
+        assert_eq!(ok.port(), 12345);
+    }
+
+    #[test]
+    fn test_unknown_flag_rejected() {
+        assert!(CommandLineArguments::parse(ACCEPT_ALL, vec!["--help"]).is_err());
+        assert!(CommandLineArguments::parse(ACCEPT_ALL, vec!["-h"]).is_err());
     }
 }

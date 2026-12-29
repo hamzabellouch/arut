@@ -100,10 +100,15 @@ public class Forwarder {
                 break;
             }
             if (r > 0) {
-                int version = buffer[0] >> 4;
+                int version = (buffer[0] & 0xf0) >> 4;
                 if (version == 4) {
                     // blocking send
                     tunnel.send(buffer, r);
+                } else if (version == 6) {
+                    // Android emits link-local IPv6 packets on tun0; ARUT relays IPv4 only
+                    if (ArutService.VERBOSE) {
+                        Log.v(TAG, "Ignoring IPv6 packet");
+                    }
                 } else {
                     // see <https://github.com/hamzabellouch/arut/issues/69>
                     Log.w(TAG, "Unexpected packet IP version: " + version);

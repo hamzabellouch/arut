@@ -26,29 +26,48 @@ public class Relay {
     private static final String TAG = Relay.class.getSimpleName();
 
     private static final int CLEANING_INTERVAL = 60 * 1000;
+    private static final long STATS_TICK_INTERVAL_MS = 250L;
 
     private final int port;
+    private final RelayStats stats;
+    private final Runnable onTick;
 
     public Relay(int port) {
+        this(port, new RelayStats(port), null);
+    }
+
+    public Relay(int port, RelayStats stats, Runnable onTick) {
         this.port = port;
+        this.stats = stats;
+        this.onTick = onTick;
     }
 
     public void run() throws IOException {
         Selector selector = Selector.open();
 
         // will register the socket on the selector
-        TunnelServer tunnelServer = new TunnelServer(port, selector);
+        TunnelServer tunnelServer = new TunnelServer(port, selector, stats);
 
         Log.i(TAG, "Relay server started");
 
-        long nextCleaningDeadline = System.currentTimeMillis() + UDPConnection.IDLE_TIMEOUT;
+        long now = System.currentTimeMillis();
+        long nextCleaningDeadline = now + UDPConnection.IDLE_TIMEOUT;
+        long nextStatsTick = now;
+        if (onTick != null) {
+            onTick.run();
+            nextStatsTick = now + STATS_TICK_INTERVAL_MS;
+        }
         while (true) {
-            long timeout = Math.max(0, nextCleaningDeadline - System.currentTimeMillis());
+            now = System.currentTimeMillis();
+            long timeout = Math.max(0, nextCleaningDeadline - now);
+            if (onTick != null) {
+                timeout = Math.min(timeout, Math.max(0, nextStatsTick - now));
+            }
             selector.select(timeout);
             Set<SelectionKey> selectedKeys = selector.selectedKeys();
 
-            long now = System.currentTimeMillis();
-            if (now >= nextCleaningDeadline || selectedKeys.isEmpty()) {
+            now = System.currentTimeMillis();
+            if (now >= nextCleaningDeadline || (onTick == null && selectedKeys.isEmpty())) {
                 tunnelServer.cleanUp();
                 nextCleaningDeadline = now + CLEANING_INTERVAL;
             }
@@ -59,6 +78,11 @@ public class Relay {
             }
             // by design, we handled everything
             selectedKeys.clear();
+
+            if (onTick != null && System.currentTimeMillis() >= nextStatsTick) {
+                onTick.run();
+                nextStatsTick = System.currentTimeMillis() + STATS_TICK_INTERVAL_MS;
+            }
         }
     }
 }

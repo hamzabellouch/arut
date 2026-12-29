@@ -4,7 +4,7 @@ set -e
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="v0.0.2-beta"
+VERSION="v0.1.0-beta"
 
 echo "========================================================"
 echo "  Building ARUT Multi-Platform Release Packages ($VERSION)"
@@ -52,8 +52,6 @@ DIR_LINUX_RUST="$ROOT_DIR/dist/linux/arut-rust-linux64-$VERSION"
 DIR_LINUX_JAVA="$ROOT_DIR/dist/linux/arut-java-linux64-$VERSION"
 DIR_MACOS_RUST="$ROOT_DIR/dist/macos/arut-rust-macos64-$VERSION"
 DIR_MACOS_JAVA="$ROOT_DIR/dist/macos/arut-java-macos64-$VERSION"
-DIR_ALL_RUST="$ROOT_DIR/dist/all-platform/arut-rust-all-$VERSION"
-DIR_ALL_JAVA="$ROOT_DIR/dist/all-platform/arut-java-all-$VERSION"
 
 # Clean target directories
 rm -rf "$ROOT_DIR/dist"
@@ -122,36 +120,7 @@ mkdir -p "$DIR_MACOS_JAVA"
 [ -f "$DIR_MACOS_JAVA/arut.sh" ] && chmod +x "$DIR_MACOS_JAVA/arut.sh"
 
 # ==========================================
-# 4. All-Platform Packages
-# ==========================================
-echo "Packaging $DIR_ALL_RUST..."
-mkdir -p "$DIR_ALL_RUST"
-[ -f "$APK_SRC" ] && cp -f "$APK_SRC" "$DIR_ALL_RUST/arut.apk"
-[ -d "$TOOLS_ADB_WIN" ] && cp -rf "$TOOLS_ADB_WIN"/* "$DIR_ALL_RUST/"
-[ -d "$TOOLS_ADB_LINUX" ] && cp -rf "$TOOLS_ADB_LINUX"/* "$DIR_ALL_RUST/"
-[ -d "$TOOLS_ADB_MACOS" ] && cp -rf "$TOOLS_ADB_MACOS"/* "$DIR_ALL_RUST/"
-[ -f "$DIR_ALL_RUST/adb" ] && chmod +x "$DIR_ALL_RUST/adb"
-[ -f "$ROOT_DIR/relay/rust/target/release/arut.exe" ] && cp -f "$ROOT_DIR/relay/rust/target/release/arut.exe" "$DIR_ALL_RUST/"
-[ -f "$ROOT_DIR/relay/rust/target/release/arut" ] && cp -f "$ROOT_DIR/relay/rust/target/release/arut" "$DIR_ALL_RUST/" && chmod +x "$DIR_ALL_RUST/arut"
-[ -d "$TEMPLATES_SCRIPTS/all-platform/rust" ] && cp -rf "$TEMPLATES_SCRIPTS/all-platform/rust"/* "$DIR_ALL_RUST/"
-[ -f "$DIR_ALL_RUST/arut-run" ] && chmod +x "$DIR_ALL_RUST/arut-run"
-[ -f "$DIR_ALL_RUST/arut.sh" ] && chmod +x "$DIR_ALL_RUST/arut.sh"
-
-echo "Packaging $DIR_ALL_JAVA..."
-mkdir -p "$DIR_ALL_JAVA"
-[ -f "$APK_SRC" ] && cp -f "$APK_SRC" "$DIR_ALL_JAVA/arut.apk"
-[ -f "$JAR_SRC" ] && cp -f "$JAR_SRC" "$DIR_ALL_JAVA/arut.jar"
-[ -d "$TOOLS_ADB_WIN" ] && cp -rf "$TOOLS_ADB_WIN"/* "$DIR_ALL_JAVA/"
-[ -d "$TOOLS_ADB_LINUX" ] && cp -rf "$TOOLS_ADB_LINUX"/* "$DIR_ALL_JAVA/"
-[ -d "$TOOLS_ADB_MACOS" ] && cp -rf "$TOOLS_ADB_MACOS"/* "$DIR_ALL_JAVA/"
-[ -f "$DIR_ALL_JAVA/adb" ] && chmod +x "$DIR_ALL_JAVA/adb"
-[ -d "$TEMPLATES_SCRIPTS/all-platform/java" ] && cp -rf "$TEMPLATES_SCRIPTS/all-platform/java"/* "$DIR_ALL_JAVA/"
-[ -f "$DIR_ALL_JAVA/arut-run" ] && chmod +x "$DIR_ALL_JAVA/arut-run"
-[ -f "$DIR_ALL_JAVA/arut.sh" ] && chmod +x "$DIR_ALL_JAVA/arut.sh"
-[ -f "$DIR_ALL_JAVA/arut" ] && chmod +x "$DIR_ALL_JAVA/arut"
-
-# ==========================================
-# 5. Create Distribution Zip Archives
+# 4. Create Distribution Zip Archives
 # ==========================================
 echo ""
 echo "Compressing distribution packages into .zip archives..."
@@ -162,8 +131,6 @@ if command -v zip >/dev/null 2>&1; then
     cd "$ROOT_DIR/dist/linux" && zip -r "arut-java-linux64-$VERSION.zip" "arut-java-linux64-$VERSION"
     cd "$ROOT_DIR/dist/macos" && zip -r "arut-rust-macos64-$VERSION.zip" "arut-rust-macos64-$VERSION"
     cd "$ROOT_DIR/dist/macos" && zip -r "arut-java-macos64-$VERSION.zip" "arut-java-macos64-$VERSION"
-    cd "$ROOT_DIR/dist/all-platform" && zip -r "arut-rust-all-$VERSION.zip" "arut-rust-all-$VERSION"
-    cd "$ROOT_DIR/dist/all-platform" && zip -r "arut-java-all-$VERSION.zip" "arut-java-all-$VERSION"
     cd "$ROOT_DIR"
 fi
 
@@ -176,6 +143,4 @@ echo "  - dist/linux/arut-rust-linux64-$VERSION.zip"
 echo "  - dist/linux/arut-java-linux64-$VERSION.zip"
 echo "  - dist/macos/arut-rust-macos64-$VERSION.zip"
 echo "  - dist/macos/arut-java-macos64-$VERSION.zip"
-echo "  - dist/all-platform/arut-rust-all-$VERSION.zip"
-echo "  - dist/all-platform/arut-java-all-$VERSION.zip"
 echo "========================================================"

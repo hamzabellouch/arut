@@ -4,7 +4,7 @@ setlocal enabledelayedexpansion
 set "ROOT_DIR=%~dp0"
 cd /d "%ROOT_DIR%"
 
-set "VERSION=v0.0.2-beta"
+set "VERSION=v0.1.0-beta"
 
 echo ========================================================
 echo   Building ARUT Multi-Platform Release Packages (%VERSION%)
@@ -35,21 +35,29 @@ echo [3/3] Checking Rust toolchain...
 if exist "%USERPROFILE%\.cargo\bin" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 where cargo >nul 2>&1
 if %ERRORLEVEL% equ 0 (
-    echo Building Rust Relay Server (native) inside relay/rust/...
+    echo Building Rust Relay Server ^(native^) inside relay/rust/...
     cd /d "%ROOT_DIR%relay\rust"
     cargo build --release
+    if !ERRORLEVEL! neq 0 (
+        echo [ERROR] Rust native build failed.
+        exit /b !ERRORLEVEL!
+    )
 
-    echo Checking Rust Linux target (x86_64-unknown-linux-musl)...
+    echo Checking Rust Linux target ^(x86_64-unknown-linux-musl^)...
     where rustup >nul 2>&1
     if !ERRORLEVEL! equ 0 (
         rustup target list --installed 2>nul | findstr /i "x86_64-unknown-linux-musl" >nul
         if !ERRORLEVEL! neq 0 (
             echo Adding x86_64-unknown-linux-musl target via rustup...
-            rustup target add x86_64-unknown-linux-musl >nul 2>&1
+            rustup target add x86_64-unknown-linux-musl
         )
-        echo Building Rust Relay Server (Linux static binary)...
+        echo Building Rust Relay Server ^(Linux static binary^)...
         set "RUSTFLAGS=-C linker=rust-lld"
         cargo build --release --target x86_64-unknown-linux-musl
+        if !ERRORLEVEL! neq 0 (
+            echo [WARN] Rust Linux cross-compilation failed. Continuing without updating Linux binary.
+            exit /b !ERRORLEVEL!
+        )
     )
     cd /d "%ROOT_DIR%"
 ) else (
@@ -79,8 +87,6 @@ set "DIR_LINUX_RUST=%ROOT_DIR%dist\linux\arut-rust-linux64-%VERSION%"
 set "DIR_LINUX_JAVA=%ROOT_DIR%dist\linux\arut-java-linux64-%VERSION%"
 set "DIR_MACOS_RUST=%ROOT_DIR%dist\macos\arut-rust-macos64-%VERSION%"
 set "DIR_MACOS_JAVA=%ROOT_DIR%dist\macos\arut-java-macos64-%VERSION%"
-set "DIR_ALL_RUST=%ROOT_DIR%dist\all-platform\arut-rust-all-%VERSION%"
-set "DIR_ALL_JAVA=%ROOT_DIR%dist\all-platform\arut-java-all-%VERSION%"
 
 :: Clean target release directories
 if exist "%ROOT_DIR%dist" rd /s /q "%ROOT_DIR%dist"
@@ -137,42 +143,33 @@ if exist "%TOOLS_ADB_MACOS%" xcopy /y /q /s "%TOOLS_ADB_MACOS%\*" "%DIR_MACOS_JA
 if exist "%TEMPLATES_SCRIPTS%\macos\java" copy /y "%TEMPLATES_SCRIPTS%\macos\java\*" "%DIR_MACOS_JAVA%\" >nul
 
 :: ==========================================
-:: 4. All-Platform Packages
-:: ==========================================
-echo Packaging %DIR_ALL_RUST%...
-mkdir "%DIR_ALL_RUST%"
-if exist "%APK_SRC%" copy /y "%APK_SRC%" "%DIR_ALL_RUST%\arut.apk" >nul
-if exist "%TOOLS_ADB_WIN%" xcopy /y /q /s "%TOOLS_ADB_WIN%\*" "%DIR_ALL_RUST%\" >nul
-if exist "%TOOLS_ADB_LINUX%" xcopy /y /q /s "%TOOLS_ADB_LINUX%\*" "%DIR_ALL_RUST%\" >nul
-if exist "%TOOLS_ADB_MACOS%" xcopy /y /q /s "%TOOLS_ADB_MACOS%\*" "%DIR_ALL_RUST%\" >nul
-if exist "%RUST_BIN_WIN%" copy /y "%RUST_BIN_WIN%" "%DIR_ALL_RUST%\" >nul
-if exist "%RUST_BIN_LINUX%" copy /y "%RUST_BIN_LINUX%" "%DIR_ALL_RUST%\arut" >nul
-if exist "%TEMPLATES_SCRIPTS%\all-platform\rust" copy /y "%TEMPLATES_SCRIPTS%\all-platform\rust\*" "%DIR_ALL_RUST%\" >nul
-
-echo Packaging %DIR_ALL_JAVA%...
-mkdir "%DIR_ALL_JAVA%"
-if exist "%APK_SRC%" copy /y "%APK_SRC%" "%DIR_ALL_JAVA%\arut.apk" >nul
-if exist "%JAR_SRC%" copy /y "%JAR_SRC%" "%DIR_ALL_JAVA%\arut.jar" >nul
-if exist "%TOOLS_ADB_WIN%" xcopy /y /q /s "%TOOLS_ADB_WIN%\*" "%DIR_ALL_JAVA%\" >nul
-if exist "%TOOLS_ADB_LINUX%" xcopy /y /q /s "%TOOLS_ADB_LINUX%\*" "%DIR_ALL_JAVA%\" >nul
-if exist "%TOOLS_ADB_MACOS%" xcopy /y /q /s "%TOOLS_ADB_MACOS%\*" "%DIR_ALL_JAVA%\" >nul
-if exist "%TEMPLATES_SCRIPTS%\all-platform\java" copy /y "%TEMPLATES_SCRIPTS%\all-platform\java\*" "%DIR_ALL_JAVA%\" >nul
-
-:: ==========================================
-:: 5. Create Distribution Zip Archives
+:: 4. Create Distribution Zip Archives
 :: ==========================================
 echo.
 echo Compressing distribution packages into .zip archives...
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-    "Add-Type -AssemblyName System.IO.Compression.FileSystem; ^
-    @('%DIR_WIN_RUST%', '%DIR_WIN_JAVA%', '%DIR_LINUX_RUST%', '%DIR_LINUX_JAVA%', '%DIR_MACOS_RUST%', '%DIR_MACOS_JAVA%', '%DIR_ALL_RUST%', '%DIR_ALL_JAVA%') | ForEach-Object { ^
-        if (Test-Path $_) { ^
-            $zipPath = $_ + '.zip'; ^
-            if (Test-Path $zipPath) { Remove-Item -Force $zipPath }; ^
-            [System.IO.Compression.ZipFile]::CreateFromDirectory($_, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true); ^
-            Write-Host ('  [OK] Created ' + $zipPath) ^
-        } ^
-    }"
+set "ZIP_TOOL="
+python -c "import zipfile" >nul 2>&1
+if !ERRORLEVEL! equ 0 (
+    set "ZIP_TOOL=python"
+) else (
+    py -3 -c "import zipfile" >nul 2>&1
+    if !ERRORLEVEL! equ 0 set "ZIP_TOOL=py -3"
+)
+
+if defined ZIP_TOOL (
+    !ZIP_TOOL! "%ROOT_DIR%tools\package_zip.py" "%DIR_WIN_RUST%" "%DIR_WIN_JAVA%" "%DIR_LINUX_RUST%" "%DIR_LINUX_JAVA%" "%DIR_MACOS_RUST%" "%DIR_MACOS_JAVA%"
+    if !ERRORLEVEL! neq 0 (
+        echo [ERROR] Zip packaging failed.
+        exit /b !ERRORLEVEL!
+    )
+) else (
+    echo [WARN] Python 3 not found; falling back to .NET ZipFile ^(Linux/macOS +x permissions will NOT be preserved^).
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; @('%DIR_WIN_RUST%', '%DIR_WIN_JAVA%', '%DIR_LINUX_RUST%', '%DIR_LINUX_JAVA%', '%DIR_MACOS_RUST%', '%DIR_MACOS_JAVA%') | ForEach-Object { if (Test-Path $_) { $zipPath = $_ + '.zip'; if (Test-Path $zipPath) { Remove-Item -Force $zipPath }; [System.IO.Compression.ZipFile]::CreateFromDirectory($_, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true); Write-Host ('  [OK] Created ' + $zipPath) } }"
+    if !ERRORLEVEL! neq 0 (
+        echo [ERROR] Zip packaging failed.
+        exit /b !ERRORLEVEL!
+    )
+)
 
 echo.
 echo ========================================================
@@ -183,6 +180,4 @@ echo   - dist\linux\arut-rust-linux64-%VERSION%.zip
 echo   - dist\linux\arut-java-linux64-%VERSION%.zip
 echo   - dist\macos\arut-rust-macos64-%VERSION%.zip
 echo   - dist\macos\arut-java-macos64-%VERSION%.zip
-echo   - dist\all-platform\arut-rust-all-%VERSION%.zip
-echo   - dist\all-platform\arut-java-all-%VERSION%.zip
 echo ========================================================

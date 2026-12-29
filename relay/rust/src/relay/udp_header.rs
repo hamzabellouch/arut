@@ -38,11 +38,14 @@ pub struct UdpHeaderData {
 
 #[allow(dead_code)]
 impl UdpHeaderData {
-    pub fn parse(raw: &[u8]) -> Self {
-        Self {
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.len() < usize::from(UDP_HEADER_LENGTH) {
+            return None;
+        }
+        Some(Self {
             source_port: BigEndian::read_u16(&raw[0..2]),
             destination_port: BigEndian::read_u16(&raw[2..4]),
-        }
+        })
     }
 
     #[inline]
@@ -173,7 +176,7 @@ mod tests {
     #[test]
     fn parse_header() {
         let raw = &create_header()[..];
-        let data = UdpHeaderData::parse(raw);
+        let data = UdpHeaderData::parse(raw).unwrap();
         assert_eq!(1234, data.source_port());
         assert_eq!(5678, data.destination_port());
     }
@@ -181,7 +184,7 @@ mod tests {
     #[test]
     fn edit_header() {
         let raw = &mut create_header()[..];
-        let mut header_data = UdpHeaderData::parse(raw);
+        let mut header_data = UdpHeaderData::parse(raw).unwrap();
         let mut header = header_data.bind_mut(raw);
 
         header.set_source_port(1111);

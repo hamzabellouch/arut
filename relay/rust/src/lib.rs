@@ -16,10 +16,19 @@
 
 mod relay;
 pub use crate::relay::byte_buffer;
+pub use crate::relay::{RelayStats, StatsSnapshot, StatusPhase};
 
 use crate::relay::Relay;
 use std::io;
+use std::sync::Arc;
 
 pub fn relay(port: u16) -> io::Result<()> {
-    Relay::new(port).run()
+    Relay::new(port, Arc::new(RelayStats::new(port))).run::<fn(&RelayStats)>(None)
+}
+
+pub fn relay_with_stats<F>(port: u16, stats: Arc<RelayStats>, on_tick: Option<F>) -> io::Result<()>
+where
+    F: FnMut(&RelayStats),
+{
+    Relay::new(port, stats).run(on_tick)
 }

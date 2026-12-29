@@ -43,20 +43,17 @@ ARUT/
 │   └── rust/                # High-performance Rust (mio) native relay server
 ├── dist/                    # Automated Multi-Platform Distribution Bundles
 │   ├── windows/
-│   │   ├── arut-rust-win64-v0.0.2-beta/      # Windows Native Rust package (arut.exe, ADB, APK, scripts)
-│   │   └── arut-java-win64-v0.0.2-beta/      # Windows Java package (arut.jar, ADB, APK, scripts)
+│   │   ├── arut-rust-win64-v0.1.0-beta/      # Windows Native Rust package (arut.exe, ADB, APK, scripts)
+│   │   └── arut-java-win64-v0.1.0-beta/      # Windows Java package (arut.jar, ADB, APK, scripts)
 │   ├── linux/
-│   │   ├── arut-rust-linux64-v0.0.2-beta/    # Linux Native Rust package (arut, ADB, APK, scripts)
-│   │   └── arut-java-linux64-v0.0.2-beta/    # Linux Java package (arut.jar, ADB, APK, scripts)
-│   ├── macos/
-│   │   ├── arut-rust-macos64-v0.0.2-beta/    # macOS Native Rust package (arut, ADB, APK, scripts)
-│   │   └── arut-java-macos64-v0.0.2-beta/    # macOS Java package (arut.jar, ADB, APK, scripts)
-│   └── all-platform/
-│       ├── arut-rust-all-v0.0.2-beta/        # Multi-Platform Rust bundle (arut.exe, arut, ADB, APK, scripts)
-│       └── arut-java-all-v0.0.2-beta/        # Universal Java bundle (arut.jar, ADB, APK, scripts)
+│   │   ├── arut-rust-linux64-v0.1.0-beta/    # Linux Native Rust package (arut, ADB, APK, scripts)
+│   │   └── arut-java-linux64-v0.1.0-beta/    # Linux Java package (arut.jar, ADB, APK, scripts)
+│   └── macos/
+│       ├── arut-rust-macos64-v0.1.0-beta/    # macOS Native Rust package (arut, ADB, APK, scripts)
+│       └── arut-java-macos64-v0.1.0-beta/    # macOS Java package (arut.jar, ADB, APK, scripts)
 ├── tools/                   # Bundled standalone platform tools
 │   └── adb/                 # Official ADB binaries & runtime libraries
-│       ├── windows/         # adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll
+│       ├── windows/         # adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll, libwinpthread-1.dll
 │       ├── linux/           # adb binary & lib64/libc++.so
 │       └── macos/           # adb binary & lib64/libc++.dylib
 ├── docs/                    # Architecture & Developer Documentation
@@ -85,8 +82,9 @@ ARUT/
   - **Linux (Ubuntu/Debian):** `sudo apt install adb` (or `sudo pacman -S android-tools` on Arch)
   - **macOS:** `brew install android-platform-tools`
 
-#### B. Java (JDK / JRE) - Required for Android Client & Java Relay
-- **Java (JDK / JRE)**:
+#### B. Java (JDK / JRE) - Required for Java Relay & Building from Source
+- **Runtime (Pre-built Packages):** **Java 17+** (JRE/JDK) is required **only** for the **Java flavor** (`arut.jar`). The pre-built **Rust flavor** does **not** require Java.
+- **Building from Source:** **JDK 21** is required to build the Android client (`application/`), and **Java 17+** is required for the Java relay (`relay/java/`). Installing **JDK 21** covers both.
   - **Linux (Ubuntu / Debian):**
     ```bash
     sudo apt update && sudo apt install default-jdk -y
@@ -105,11 +103,12 @@ ARUT/
     ```
   - **Windows:** Download from [Adoptium Temurin](https://adoptium.net/) or run:
     ```cmd
-    winget install EclipseAdoptium.Temurin.17.JDK
+    winget install EclipseAdoptium.Temurin.21.JDK
     ```
 
-#### C. Rust & Cargo (Required for High-Performance Native Relay)
-- **Rust Toolchain** is required to compile native standalone binaries (`arut.exe` / `arut`):
+#### C. Rust & Cargo (Optional - Only for Building Native Relay from Source)
+- **Pre-built Rust releases do not require Rust installed on your machine.**
+- The **Rust Toolchain** is only required if you want to compile native standalone binaries (`arut.exe` / `arut`) from source:
   - **Windows:** Download and run the official installer from [rustup.rs](https://win.rustup.rs/x86_64) or run:
     ```cmd
     winget install Rustlang.Rustup
@@ -127,16 +126,14 @@ ARUT/
 Download the [latest release][latest] in your preferred flavor:
 
 #### Rust (Native - Lowest CPU & Memory, No Java Required)
-- **Windows:** [`arut-rust-win64-v0.0.2-beta.zip`][direct-rust-win64]
-- **Linux:** [`arut-rust-linux64-v0.0.2-beta.zip`][direct-rust-linux64]
-- **macOS:** [`arut-rust-macos64-v0.0.2-beta.zip`][direct-rust-macos64]
-- **All Platforms (Multi-Platform Rust):** [`arut-rust-all-v0.0.2-beta.zip`][direct-rust-all]
+- **Windows:** [`arut-rust-win64-v0.1.0-beta.zip`][direct-rust-win64]
+- **Linux:** [`arut-rust-linux64-v0.1.0-beta.zip`][direct-rust-linux64]
+- **macOS:** [`arut-rust-macos64-v0.1.0-beta.zip`][direct-rust-macos64]
 
 #### Java (Portable - Requires Java 17+)
-- **Windows:** [`arut-java-win64-v0.0.2-beta.zip`][direct-java-win64]
-- **Linux:** [`arut-java-linux64-v0.0.2-beta.zip`][direct-java-linux64]
-- **macOS:** [`arut-java-macos64-v0.0.2-beta.zip`][direct-java-macos64]
-- **All Platforms (Universal Java):** [`arut-java-all-v0.0.2-beta.zip`][direct-java-all]
+- **Windows:** [`arut-java-win64-v0.1.0-beta.zip`][direct-java-win64]
+- **Linux:** [`arut-java-linux64-v0.1.0-beta.zip`][direct-java-linux64]
+- **macOS:** [`arut-java-macos64-v0.1.0-beta.zip`][direct-java-macos64]
 
 
 
@@ -151,12 +148,12 @@ Connect your Android device to your computer via USB and ensure **USB Debugging*
 Each release folder includes pre-configured launcher scripts that automatically detect ADB, check/install `arut.apk`, configure the reverse tunnel, and start the relay server:
 
 ##### Windows (Rust & Java Flavors)
-1. Extract your downloaded archive (e.g. `arut-rust-win64-v0.0.2-beta` or `arut-java-win64-v0.0.2-beta`).
+1. Extract your downloaded archive (e.g. `arut-rust-win64-v0.1.0-beta` or `arut-java-win64-v0.1.0-beta`).
 2. Double-click **`arut-run.cmd`**.
-   - **Why `arut-run.cmd` instead of `arut.exe`?** `arut.exe` is a command-line binary. Double-clicking `arut-run.cmd` automatically passes the `run` command and keeps the terminal window open with a pause, allowing you to monitor real-time traffic statistics and connection logs without the console window closing unexpectedly.
+   - **Why `arut-run.cmd` instead of running binaries directly?** On the Rust flavor, `arut.exe` is a command-line binary; on the Java flavor, `arut.jar` requires locating Java 17+. `arut-run.cmd` automatically passes the `run` command, enables ANSI live status display (Java flavor), and keeps the terminal window open with a pause so you can monitor real-time traffic statistics and connection logs without the console window closing unexpectedly.
 
 ##### Linux (Rust & Java Flavors)
-1. Extract your downloaded archive (e.g. `arut-rust-linux64-v0.0.2-beta` or `arut-java-linux64-v0.0.2-beta`).
+1. Extract your downloaded archive (e.g. `arut-rust-linux64-v0.1.0-beta` or `arut-java-linux64-v0.1.0-beta`).
 2. Open a terminal inside the extracted directory and run:
    ```bash
    ./arut-run
@@ -164,7 +161,7 @@ Each release folder includes pre-configured launcher scripts that automatically 
    *(Or double-click `arut-run` if your desktop file manager is configured to execute shell scripts).*
 
 ##### macOS (Rust & Java Flavors)
-1. Extract your downloaded archive (e.g. `arut-rust-macos64-v0.0.2-beta` or `arut-java-macos64-v0.0.2-beta`).
+1. Extract your downloaded archive (e.g. `arut-rust-macos64-v0.1.0-beta` or `arut-java-macos64-v0.1.0-beta`).
 2. Open a terminal inside the extracted directory and run:
    ```bash
    ./arut-run
@@ -187,9 +184,11 @@ arut autorun
 # Stop reverse tethering on the connected device
 arut stop
 ```
+*(In PowerShell, prefix with `.\`, e.g. `.\arut run` for Rust or `.\arut.cmd run` for Java).*
 
 ##### On Linux & macOS (Bash / Zsh):
 ```bash
+# Rust flavor (use ./arut.sh instead of ./arut for the Java flavor)
 # Standard Run: Starts relay server and connects the attached Android device
 ./arut run
 
@@ -199,6 +198,7 @@ arut stop
 # Stop reverse tethering on the connected device
 ./arut stop
 ```
+*(On the Java flavor for Linux/macOS, there is no `./arut` binary — use `./arut.sh run`, `./arut.sh autorun`, `./arut.sh stop`, etc.).*
 
 ---
 
@@ -207,7 +207,7 @@ arut stop
 | Feature | Rust Flavor (`arut-rust-...`) | Java Flavor (`arut-java-...`) |
 | :--- | :--- | :--- |
 | **Core Binary** | Native compiled executable (`arut.exe` on Windows, `arut` on Linux/macOS) | Java Bytecode Archive (`arut.jar`) |
-| **Host Dependencies** | **None** (Zero external runtime dependencies required) | Requires **Java 17+** (JRE/JDK) installed |
+| **Host Dependencies** | **None** (No Rust or Java required; uses standard OS libraries, e.g. VC++ runtime on Windows) | Requires **Java 17+** (JRE/JDK) installed |
 | **Resource Usage** | Ultra-low memory footprint (~5 MB RAM) and minimal CPU | Lightweight asynchronous Java NIO engine |
 | **Compatibility** | Architecture-native binaries (Win64, Linux64, macOS64) | Universal cross-platform bytecode |
 
@@ -235,15 +235,23 @@ The `arut` CLI provides flexible commands to control the connection:
 
 | Command | Description |
 | :--- | :--- |
-| `arut run` | Starts the relay and activates reverse tethering on a connected device (stops on Ctrl+C) |
-| `arut autorun` | Automatically enables reverse tethering for all connected & future devices |
-| `arut relay` | Starts only the relay server on the computer (listens on port 26074) |
+| `arut run [serial] [-d DNS] [-p PORT] [-r ROUTE]` | Starts the relay, activates reverse tethering on one device, and auto-reconnects on USB replug (stops on Ctrl+C) |
+| `arut autorun [-d DNS] [-p PORT] [-r ROUTE]` | Automatically enables reverse tethering for all connected & future devices and starts the relay |
+| `arut relay [-p PORT]` | Starts only the relay server on the computer (listens on `127.0.0.1:26074` by default) |
 | `arut install [serial]` | Installs `arut.apk` on the specified target device |
-| `arut start [serial]` | Starts reverse tethering client on a device |
-| `arut stop [serial]` | Stops reverse tethering client on a device |
-| `arut tunnel [serial]` | Resets the ADB reverse tunnel |
+| `arut uninstall [serial]` | Uninstalls the ARUT client from the specified target device |
+| `arut reinstall [serial]` | Uninstalls then reinstalls the ARUT client on the specified target device |
+| `arut start [serial] [-d DNS] [-p PORT] [-r ROUTE]` | Starts reverse tethering client on a device and exits |
+| `arut autostart [-d DNS] [-p PORT] [-r ROUTE]` | Monitors for device connections and starts the client on every detected device |
+| `arut stop [serial]` | Stops reverse tethering client on a device and exits |
+| `arut restart [serial] [-d DNS] [-p PORT] [-r ROUTE]` | Stops then starts the reverse tethering client on a device |
+| `arut tunnel [serial] [-p PORT]` | Sets up or resets the `adb reverse` tunnel |
 
-> **Note:** The `[serial]` parameter is only required when multiple Android devices are connected.
+> **Notes:**
+> - The `[serial]` parameter is only required when multiple Android devices are connected.
+> - Optional flags: `-d DNS[,DNS2,...]` (default `8.8.8.8`), `-r ROUTE[,ROUTE2,...]` (default `0.0.0.0/0`), and `-p PORT` (default `26074`).
+> - Global option: `-v` / `--verbose` shows detailed raw logs and disables the live pinned status panel.
+> - On Linux/macOS with the **Java flavor**, invoke commands via `./arut.sh` (e.g. `./arut.sh run`).
 
 
 
@@ -257,13 +265,16 @@ ADB=/path/to/custom/adb ./arut run
 
 # Custom APK path
 ARUT_APK=/path/to/custom/arut.apk ./arut run
+
+# Force ANSI live status display on Windows (Java relay; set automatically by launcher scripts)
+set ARUT_ANSI=1
 ```
 
 ---
 
 ## 🛠️ Building from Source
 
-Once the prerequisites (**Java 17+** and optionally **Rust**) are installed:
+Once the prerequisites (**JDK 21** for building the Android client, **Java 17+** for the Java relay, Android SDK with `compileSdk 37` / Build-Tools `36.0.0`, and optionally **Rust**) are installed:
 
 ### 1. Automatic Multi-Platform Packaging
 Build and package all distributions into `dist/` with a single command:
@@ -280,12 +291,13 @@ The resulting output packages will be cleanly organized under `dist/`:
 - `dist/windows/` (Windows bundle with ADB and native/Java relay)
 - `dist/linux/` (Linux bundle with ADB and native/Java relay)
 - `dist/macos/` (macOS bundle with ADB and native/Java relay)
-- `dist/all-platform/` (Universal Java bundle)
+
+> **Cross-compilation note:** Running `build-dist.cmd` on Windows builds the Windows Rust binary (`arut.exe`) and cross-compiles the static Linux binary (`x86_64-unknown-linux-musl`) when `rustup` is available, but does **not** compile the macOS Rust binary. Running `build-dist.sh` on Linux or macOS compiles only the host OS's native Rust binary.
 
 ### 2. Manual Component Builds
-- **Android Client APK:** `cd application && ./gradlew assembleRelease`
-- **Java Relay Server:** `cd relay/java && ../../application/gradlew assembleRelease`
-- **Rust Relay Server:** `cd relay/rust && cargo build --release`
+- **Android Client APK:** `cd application && ./gradlew assembleRelease` *(requires JDK 21; uses Gradle 9.9.4 / AGP 9.5.3; outputs `arut-release.apk`, falling back to debug signing if no release keystore is configured)*
+- **Java Relay Server:** `cd relay/java && ../../application/gradlew assembleRelease` *(targets Java 17+; outputs `relay/java/build/libs/arut.jar`)*
+- **Rust Relay Server:** `cd relay/rust && cargo build --release` *(outputs `relay/rust/target/release/arut` or `arut.exe`)*
 
 ---
 
@@ -303,7 +315,7 @@ Please consult the [Developers Guide](docs/DEVELOPERS.md).
 > [!WARNING]
 > There is always a possibility of error, so we assume no responsibility for any inaccuracies.
 
-### <a name="Copyright©2026"></a> Copyright © 2026
+### <a name="Copyright©2027"></a> Copyright © 2027
 
 Thank you for checking out ARUT. If you have any feedback or suggestions, feel free to contact us:
 hamzabellouchcontact@gmail.com
@@ -315,14 +327,12 @@ Stay connected and follow us on:
 
 <!-- Links Reference List -->
 [latest]: https://github.com/hamzabellouch/arut/releases/latest
-[direct-rust-win64]: https://github.com/hamzabellouch/arut/releases/download/v0.0.2-beta/arut-rust-win64-v0.0.2-beta.zip
-[direct-rust-linux64]: https://github.com/hamzabellouch/arut/releases/download/v0.0.2-beta/arut-rust-linux64-v0.0.2-beta.zip
-[direct-rust-macos64]: https://github.com/hamzabellouch/arut/releases/download/v0.0.2-beta/arut-rust-macos64-v0.0.2-beta.zip
-[direct-rust-all]: https://github.com/hamzabellouch/arut/releases/download/v0.0.2-beta/arut-rust-all-v0.0.2-beta.zip
-[direct-java-win64]: https://github.com/hamzabellouch/arut/releases/download/v0.0.2-beta/arut-java-win64-v0.0.2-beta.zip
-[direct-java-linux64]: https://github.com/hamzabellouch/arut/releases/download/v0.0.2-beta/arut-java-linux64-v0.0.2-beta.zip
-[direct-java-macos64]: https://github.com/hamzabellouch/arut/releases/download/v0.0.2-beta/arut-java-macos64-v0.0.2-beta.zip
-[direct-java-all]: https://github.com/hamzabellouch/arut/releases/download/v0.0.2-beta/arut-java-all-v0.0.2-beta.zip
+[direct-rust-win64]: https://github.com/hamzabellouch/arut/releases/download/v0.1.0-beta/arut-rust-win64-v0.1.0-beta.zip
+[direct-rust-linux64]: https://github.com/hamzabellouch/arut/releases/download/v0.1.0-beta/arut-rust-linux64-v0.1.0-beta.zip
+[direct-rust-macos64]: https://github.com/hamzabellouch/arut/releases/download/v0.1.0-beta/arut-rust-macos64-v0.1.0-beta.zip
+[direct-java-win64]: https://github.com/hamzabellouch/arut/releases/download/v0.1.0-beta/arut-java-win64-v0.1.0-beta.zip
+[direct-java-linux64]: https://github.com/hamzabellouch/arut/releases/download/v0.1.0-beta/arut-java-linux64-v0.1.0-beta.zip
+[direct-java-macos64]: https://github.com/hamzabellouch/arut/releases/download/v0.1.0-beta/arut-java-macos64-v0.1.0-beta.zip
 [enable-adb]: https://developer.android.com/studio/command-line/adb.html#Enabling
 [platform-tools]: https://developer.android.com/studio/releases/platform-tools.html
 [platform-tools-windows]: https://dl.google.com/android/repository/platform-tools-latest-windows.zip

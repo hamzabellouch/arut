@@ -45,19 +45,63 @@ pub const FLAG_RST: u16 = 1 << 2;
 pub const FLAG_PSH: u16 = 1 << 3;
 pub const FLAG_ACK: u16 = 1 << 4;
 
+pub const MIN_TCP_HEADER_LENGTH: u8 = 20;
+pub const OPT_EOL: u8 = 0;
+pub const OPT_NOP: u8 = 1;
+pub const OPT_WINDOW_SCALE: u8 = 3;
+pub const MAX_WINDOW_SCALE: u8 = 14;
+
 #[allow(dead_code)]
 impl TcpHeaderData {
-    pub fn parse(raw: &[u8]) -> Self {
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.len() < MIN_TCP_HEADER_LENGTH as usize {
+            return None;
+        }
         let data_offset_and_flags = BigEndian::read_u16(&raw[12..14]);
-        Self {
+        let header_length = ((data_offset_and_flags & 0xF000) >> 10) as u8;
+        if header_length < MIN_TCP_HEADER_LENGTH || usize::from(header_length) > raw.len() {
+            return None;
+        }
+        Some(Self {
             source_port: BigEndian::read_u16(&raw[0..2]),
             destination_port: BigEndian::read_u16(&raw[2..4]),
             sequence_number: BigEndian::read_u32(&raw[4..8]),
             acknowledgement_number: BigEndian::read_u32(&raw[8..12]),
-            header_length: ((data_offset_and_flags & 0xF000) >> 10) as u8,
+            header_length,
             flags: data_offset_and_flags & 0x1FF,
             window: BigEndian::read_u16(&raw[14..16]),
+        })
+    }
+
+    pub fn parse_window_scale(raw: &[u8], header_length: u8) -> Option<u8> {
+        let end = usize::from(header_length);
+        if end <= MIN_TCP_HEADER_LENGTH as usize || end > raw.len() {
+            return None;
         }
+        let mut i = MIN_TCP_HEADER_LENGTH as usize;
+        while i < end {
+            match raw[i] {
+                OPT_EOL => break,
+                OPT_NOP => i += 1,
+                OPT_WINDOW_SCALE => {
+                    if i + 3 <= end && raw[i + 1] == 3 {
+                        return Some(raw[i + 2].min(MAX_WINDOW_SCALE));
+                    }
+                    return None;
+                }
+                _ => {
+                    if i + 1 >= end {
+                        return None;
+                    }
+                    let opt_len = usize::from(raw[i + 1]);
+                    if opt_len < 2 || i + opt_len > end {
+                        return None;
+                    }
+                    i += opt_len;
+                }
+            }
+        }
+        None
     }
 
     #[inline]
@@ -274,6 +318,12 @@ impl<'a> TcpHeaderMut<'a> {
     }
 
     #[inline]
+    pub fn set_window(&mut self, window: u16) {
+        self.data.window = window;
+        BigEndian::write_u16(&mut self.raw[14..16], window);
+    }
+
+    #[inline]
     pub fn shrink_options(&mut self) {
         self.set_data_offset(5);
     }
@@ -323,32 +373,21 @@ impl<'a> TcpHeaderMut<'a> {
         // reset checksum field, so that it can be added with other bytes
         self.set_checksum(0);
 
-        // checksum computation is the most CPU-intensive task in arut
-        // prefer optimization over readability/safety
+        let mut hsum = 0u32; // high-order bytes sum
+        let mut hdr_chunks = self.raw[..usize::from(header_length)].chunks_exact(2);
+        for chunk in &mut hdr_chunks {
+            hsum += u32::from(chunk[0]);
+            sum += u32::from(chunk[1]);
+        }
 
-        let mut hsum = 0; // high-order bytes sum
-
-        unsafe {
-            let mut p = self.raw.as_ptr();
-            let end = p.offset(header_length as isize);
-            while p < end {
-                hsum += u32::from(*p);
-                sum += u32::from(*p.offset(1));
-                p = p.offset(2);
-            }
-
-            let mut p = payload.as_ptr();
-            // -1 to ignore the last if payload_length is odd
-            let end = p.offset(payload_length as isize - 1);
-            while p < end {
-                hsum += u32::from(*p);
-                sum += u32::from(*p.offset(1));
-                p = p.offset(2);
-            }
-            if payload_length % 2 != 0 {
-                // if payload length is odd, the last byte is considered high-order
-                hsum += u32::from(*payload.get_unchecked((payload_length - 1) as usize));
-            }
+        let mut payload_chunks = payload[..usize::from(payload_length)].chunks_exact(2);
+        for chunk in &mut payload_chunks {
+            hsum += u32::from(chunk[0]);
+            sum += u32::from(chunk[1]);
+        }
+        if let Some(&last) = payload_chunks.remainder().first() {
+            // if payload length is odd, the last byte is considered high-order
+            hsum += u32::from(last);
         }
 
         // add high-order bytes sum to the global sum
@@ -471,7 +510,7 @@ mod tests {
     #[test]
     fn edit_header() {
         let raw = &mut create_tcp_header()[..];
-        let mut header_data = TcpHeaderData::parse(raw);
+        let mut header_data = TcpHeaderData::parse(raw).unwrap();
         let mut header = header_data.bind_mut(raw);
 
         header.set_source_port(1111);
@@ -517,7 +556,7 @@ mod tests {
     #[test]
     fn compute_checksum() {
         let raw = &mut create_packet()[..];
-        let mut ipv4_packet = Ipv4Packet::parse(raw);
+        let mut ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         let (ipv4_header, mut transport) = ipv4_packet.split_mut();
         if let Some((TransportHeaderMut::Tcp(ref mut tcp_header), ref payload)) = transport {
             // set a fake checksum value to assert that it is correctly computed
@@ -559,7 +598,7 @@ mod tests {
     #[test]
     fn compute_checksum_odd() {
         let raw = &mut create_odd_packet()[..];
-        let mut ipv4_packet = Ipv4Packet::parse(raw);
+        let mut ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         let (ipv4_header, mut transport) = ipv4_packet.split_mut();
         if let Some((TransportHeaderMut::Tcp(ref mut tcp_header), ref payload)) = transport {
             // set a fake checksum value to assert that it is correctly computed
@@ -601,7 +640,7 @@ mod tests {
     #[test]
     fn compute_checksum_empty_payload() {
         let raw = &mut create_empty_packet()[..];
-        let mut ipv4_packet = Ipv4Packet::parse(raw);
+        let mut ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         let (ipv4_header, mut transport) = ipv4_packet.split_mut();
         if let Some((TransportHeaderMut::Tcp(ref mut tcp_header), ref payload)) = transport {
             // set a fake checksum value to assert that it is correctly computed
@@ -675,7 +714,7 @@ mod tests {
     #[test]
     fn bench_checksum() {
         let raw = &mut create_long_packet()[..];
-        let mut ipv4_packet = Ipv4Packet::parse(raw);
+        let mut ipv4_packet = Ipv4Packet::parse(raw).unwrap();
         let (ipv4_header, mut transport) = ipv4_packet.split_mut();
         if let Some((TransportHeaderMut::Tcp(ref mut tcp_header), ref payload)) = transport {
             use std::time::Instant;

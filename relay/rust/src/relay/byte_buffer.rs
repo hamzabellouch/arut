@@ -20,6 +20,7 @@ use std::ptr;
 pub struct ByteBuffer {
     buf: Box<[u8]>,
     head: usize,
+    tail: usize,
 }
 
 impl ByteBuffer {
@@ -27,10 +28,12 @@ impl ByteBuffer {
         Self {
             buf: vec![0; length].into_boxed_slice(),
             head: 0,
+            tail: 0,
         }
     }
 
     pub fn read_from<R: io::Read>(&mut self, source: &mut R) -> io::Result<bool> {
+        self.compact();
         let target_slice = &mut self.buf[self.head..];
         let r = source.read(target_slice)?;
         self.head += r;
@@ -38,40 +41,38 @@ impl ByteBuffer {
     }
 
     pub fn peek(&self) -> &[u8] {
-        &self.buf[..self.head]
+        &self.buf[self.tail..self.head]
     }
 
     pub fn peek_mut(&mut self) -> &mut [u8] {
-        &mut self.buf[..self.head]
+        &mut self.buf[self.tail..self.head]
     }
 
     pub fn consume(&mut self, length: usize) {
-        assert!(self.head >= length);
-        self.head -= length;
-        if self.head > 0 {
-            // some data remaining, move them to the front of the buffer
-            unsafe {
-                let buf_ptr = self.buf.as_mut_ptr();
+        assert!(self.head - self.tail >= length);
+        self.tail += length;
+        if self.tail == self.head {
+            self.head = 0;
+            self.tail = 0;
+        }
+    }
 
-                // Before:
-                //
-                //  consumed                  old_head
-                // |        |....................|
-                //  <------>
-                //   length
-                //
-                // After:
-                //
-                //                  new_head (= old_head - length)
-                // |....................|
-                //                       <------>
-                //                        length
-                //
-                // move from [length..old_head] to [0..new_head]
-                //
-                // semantically equivalent to memmove()
-                ptr::copy(buf_ptr.add(length), buf_ptr, self.head);
+    pub fn clear(&mut self) {
+        self.head = 0;
+        self.tail = 0;
+    }
+
+    fn compact(&mut self) {
+        if self.tail > 0 {
+            let remaining = self.head - self.tail;
+            if remaining > 0 {
+                unsafe {
+                    let buf_ptr = self.buf.as_mut_ptr();
+                    ptr::copy(buf_ptr.add(self.tail), buf_ptr, remaining);
+                }
             }
+            self.tail = 0;
+            self.head = remaining;
         }
     }
 }

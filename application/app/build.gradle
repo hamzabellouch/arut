@@ -13,16 +13,16 @@ android {
         applicationId "com.tkno.arut"
         minSdkVersion 24
         targetSdkVersion 36
-        versionCode 10
-        versionName "0.0.2-beta"
+        versionCode 11
+        versionName "0.1.0-beta"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures {
         buildConfig = true
     }
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
     }
     buildTypes {
         release {
@@ -32,6 +32,12 @@ android {
     }
     lint {
         abortOnError = false
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
     }
 }
 

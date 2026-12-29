@@ -42,9 +42,9 @@ ARUT enables **rootless reverse tethering** over ADB (Android Debug Bridge) for 
 |                +--------------------+                                         |
 |                |   ArutService      |  (Client daemon)                        |
 |                +----------+---------+                                         |
-|                           | (TCP tunnel over adb reverse)                     |
+|                           | (LocalSocket via adb reverse)                 |
 |                           v                                                   |
-|                    127.0.0.1:26074                                            |
+|                  localabstract:arut                                           |
 +---------------------------+---------------------------------------------------+
                             |
                      (USB / ADB Tunnel)
@@ -92,11 +92,11 @@ sequenceDiagram
     participant VPN as Linux TUN Device (/dev/tun)
 
     Host->>ADB: adb reverse localabstract:arut tcp:26074
-    Host->>ADB: adb shell am startservice -a com.tkno.arut.START
+    Host->>ADB: adb shell am start -a com.tkno.arut.START -n com.tkno.arut/.ArutActivity
     Host->>Host: Start Relay Server (Listening on 127.0.0.1:26074)
     
     Android->>VPN: VpnService.Builder.establish() -> returns tun FD
-    Android->>ADB: Connect to 127.0.0.1:26074 (Redirected via adb reverse)
+    Android->>ADB: Connect LocalSocket to localabstract:arut (Redirected to tcp:26074)
     ADB->>Host: Accept incoming client socket
     Host->>Android: Send 32-bit Client ID Handshake (Integer ID)
     
@@ -108,9 +108,9 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     App[Android Apps / OS] -->|Layer 3 IPv4 Packet| Tun[VpnService tun0 Interface]
-    Tun -->|Read raw bytes| ClientTunnel[PersistentRelayTunnel]
-    ClientTunnel -->|Frame with Length Header| AdbPipe[ADB TCP Tunnel :26074]
-    AdbPipe -->|Receive framed packet| HostRelay[Host Relay Server]
+    Tun -->|Read raw IPv4 bytes| Forwarder[Forwarder / PersistentRelayTunnel]
+    Forwarder -->|Raw IPv4 stream over LocalSocket| AdbPipe[ADB Tunnel localabstract:arut to :26074]
+    AdbPipe -->|Receive IPv4 stream| HostRelay[Host Relay Server]
     
     HostRelay --> Router{5-Tuple Router}
     Router -->|Protocol == TCP| TCPConn[TcpConnection Handler]
@@ -134,18 +134,19 @@ Upon successful TCP connection establishment:
 3. The Android client reads the 4-byte ID. If the read completes successfully, the connection is validated and traffic routing begins.
 
 ### 2. Packet Framing Protocol
-Because TCP is a continuous byte stream without native datagram boundaries, raw IPv4 packets are framed with a **2-byte length prefix**:
+No extra framing header is added on top of IPv4 packets. Both the Android client and the host relay send **raw IPv4 packets** directly over the byte stream and recover packet boundaries from the IPv4 header itself (`version` nibble = `4` at offset `0`, and 16-bit big-endian `Total Length` field at offset `2`):
 
 ```text
-+-----------------------+-----------------------------------------------+
-|  Packet Length (2B)   |           Raw IPv4 Packet (N Bytes)           |
-+-----------------------+-----------------------------------------------+
-|  uint16 (Big-Endian)  |  IPv4 Header (20B+) | Transport Header | Data |
-+-----------------------+-----------------------------------------------+
++-----------------------------------------------------------------------+
+|                       Raw IPv4 Packet (N Bytes)                       |
++-----------------------------------------------------------------------+
+|  Version=4 (4b) | IHL | ... | Total Length (2B, offset 2) | ... | Data|
++-----------------------------------------------------------------------+
 ```
 
-- **Packet Length Field:** 16-bit unsigned integer (`0x0014` to `0xFFFF`), representing the total size of the following IPv4 packet in bytes.
-- **Maximum Transmission Unit (MTU):** Default is set to **4000 bytes** (`VpnConfiguration.DEFAULT_MTU`), well within the 65535-byte IPv4 limit.
+- **Total Length Field:** 16-bit unsigned integer at offset 2 inside the IPv4 header (`0x0014` to `0xFFFF`), representing the total size of the IPv4 packet in bytes.
+- **IPv6 Handling:** Android may emit link-local IPv6 packets on `tun0`; `Forwarder` ignores IPv6 packets because ARUT relays IPv4 only.
+- **Maximum Transmission Unit (MTU):** Default is set to **16384 bytes** (`0x4000`, `ArutService.MTU`), well within the 65535-byte IPv4 limit.
 
 ### 3. Checksum Algorithm
 When forging IP and TCP/UDP response packets to the Android client, standard 16-bit one's complement checksums are computed over:
@@ -160,19 +161,20 @@ The Android application source resides under [`application/app/src/main/java/com
 
 | Class | Source File | Purpose & Functionality |
 | :--- | :--- | :--- |
-| [`ArutService`](../application/app/src/main/java/com/tkno/arut/ArutService.java) | `ArutService.java` | Extends `android.net.VpnService`. Configures the virtual network interface (`tun0`), routes `0.0.0.0/0`, and manages service foreground lifecycle. |
-| [`ArutActivity`](../application/app/src/main/java/com/tkno/arut/ArutActivity.java) | `ArutActivity.java` | Headless command receiver parsing Intent actions (`START`, `STOP`) sent via `adb shell am startservice`. |
-| [`AuthorizationActivity`](../application/app/src/main/java/com/tkno/arut/AuthorizationActivity.java) | `AuthorizationActivity.java` | Handles Android's one-time system dialog requesting user VPN consent via `VpnService.prepare()`. |
-| [`PersistentRelayTunnel`](../application/app/src/main/java/com/tkno/arut/PersistentRelayTunnel.java) | `PersistentRelayTunnel.java` | Resilient supervisor that manages `RelayTunnel` instances, handling automatic exponential backoff reconnection if the relay restarts. |
-| [`RelayTunnel`](../application/app/src/main/java/com/tkno/arut/RelayTunnel.java) | `RelayTunnel.java` | Active worker thread managing bidirectional packet forwarding between the VPN `FileDescriptor` and the TCP tunnel socket. |
-| [`IPPacketOutputStream`](../application/app/src/main/java/com/tkno/arut/IPPacketOutputStream.java) | `IPPacketOutputStream.java` | Parses incoming TCP byte stream, reconstructs complete IPv4 packets based on packet length headers, and writes discrete packets to `tun0`. |
-| [`VpnConfiguration`](../application/app/src/main/java/com/tkno/arut/VpnConfiguration.java) | `VpnConfiguration.java` | Immutable data model holding VPN parameters (MTU: 4000, DNS addresses, session name). |
+| [`ArutService`](../application/app/src/main/java/com/tkno/arut/ArutService.java) | `ArutService.java` | Extends `android.net.VpnService`. Configures `tun0` (`10.0.0.2/32`, `MTU = 0x4000` / 16384, `0.0.0.0/0` default route, `8.8.8.8` default DNS, `setMetered(false)` on API 29+), and manages the foreground service lifecycle. |
+| [`ArutActivity`](../application/app/src/main/java/com/tkno/arut/ArutActivity.java) | `ArutActivity.java` | Transparent activity receiving Intent actions (`START`, `STOP`) via `adb shell am start -n com.tkno.arut/.ArutActivity`, and requesting user VPN consent via `VpnService.prepare()` when needed. |
+| [`Forwarder`](../application/app/src/main/java/com/tkno/arut/Forwarder.java) | `Forwarder.java` | Runs the two blocking forwarding threads between `tun0` and `PersistentRelayTunnel`, ignoring IPv6 packets on device-to-tunnel reads. |
+| [`PersistentRelayTunnel`](../application/app/src/main/java/com/tkno/arut/PersistentRelayTunnel.java) | `PersistentRelayTunnel.java` | Resilient `Tunnel` wrapper delegating connection management and retries to `RelayTunnelProvider`. |
+| [`RelayTunnelProvider`](../application/app/src/main/java/com/tkno/arut/RelayTunnelProvider.java) | `RelayTunnelProvider.java` | Opens `RelayTunnel` connections on demand and retries every `2000 ms` on failure. |
+| [`RelayTunnel`](../application/app/src/main/java/com/tkno/arut/RelayTunnel.java) | `RelayTunnel.java` | Connects a `LocalSocket` to `localabstract:arut`, reads the 4-byte client ID handshake, and reads/writes raw IPv4 packets. |
+| [`IPPacketOutputStream`](../application/app/src/main/java/com/tkno/arut/IPPacketOutputStream.java) | `IPPacketOutputStream.java` | Parses the incoming byte stream using each IPv4 header's version nibble and 16-bit `Total Length` field (offset 2), writing complete IPv4 packets to `tun0`. |
+| [`VpnConfiguration`](../application/app/src/main/java/com/tkno/arut/VpnConfiguration.java) | `VpnConfiguration.java` | `Parcelable` data model holding configured `dnsServers` and `routes`. |
 
 ## Host Relay Server Architecture
 
 The relay server acts as an unprivileged, user-space virtual router and NAT. It is implemented in two parallel implementations:
-- **Java Relay:** [`relay/java/src/main/java/com/tkno/arut/`](../relay/java/src/main/java/com/tkno/arut/) (Java 17+ NIO)
-- **Rust Relay:** [`relay/rust/src/relay/`](../relay/rust/src/relay/) (Rust 2021 `mio`)
+- **Java Relay:** [`relay/java/src/main/java/com/tkno/arut/`](../relay/java/src/main/java/com/tkno/arut/) (Java 17+ NIO, live stats in `RelayStats.java`)
+- **Rust Relay:** [`relay/rust/src/relay/`](../relay/rust/src/relay/) (Rust 2021 `mio 1.2.6`, live stats in `stats.rs`)
 
 ### 1. Reactor Pattern & Asynchronous I/O
 
@@ -279,9 +281,9 @@ Both implementations share identical protocol rules, socket management semantics
 
 | Metric / Dimension | Java Relay (`relay/java/`) | Rust Relay (`relay/rust/`) |
 | :--- | :--- | :--- |
-| **Language & Toolchain** | Java 17+ / Gradle 9 | Rust 2021 / Cargo (`mio 0.6`) |
+| **Language & Toolchain** | Java 17+ (Android client uses JDK 21) / Gradle 9.9.4 | Rust 2021 / Cargo (`mio 1.2.6`) |
 | **Binary Output** | Portable `arut.jar` (JVM Bytecode) | Native standalone binary (`arut.exe`, `arut`) |
-| **Runtime Dependency** | Requires JRE / JDK 17+ | **None** (Self-contained static binary) |
+| **Runtime Dependency** | Requires JRE / JDK 17+ | **None** (No Rust or Java required; uses standard OS libraries, e.g. VC++ runtime on Windows) |
 | **Idle Memory Footprint** | $\approx 35\text{ MB} - 55\text{ MB}$ (JVM overhead) | $\approx 4\text{ MB} - 6\text{ MB}$ RSS |
 | **I/O Subsystem** | `java.nio.channels.Selector` | `mio::Poll` (epoll on Linux, kqueue on macOS, IOCP/wevent on Windows) |
 | **Packet Memory Model** | Direct `ByteBuffer` views | Zero-copy lifetime-bound slices (`&'a [u8]`) |
@@ -290,9 +292,9 @@ Both implementations share identical protocol rules, socket management semantics
 ## Building from Source & Development Workflow
 
 ### 1. Workspace Prerequisites
-- **JDK** (Default OpenJDK / JDK 17+)
-- **Android SDK** with Platform Tools API 24+ & Build-Tools 36+
-- **Rust Toolchain** (`rustup` / `cargo` 1.80+)
+- **JDK 21** (required to build the Android client; also covers building and running the Java 17+ relay)
+- **Android SDK** (`compileSdk 37`, `targetSdk 36`, `minSdk 24`, Build-Tools `36.0.0`)
+- **Rust Toolchain** (`rustup` / `cargo`; current `stats.rs` uses `AtomicUsize::try_update`, built here with Rust `1.101.0`)
 
 ### 2. Standard Build Commands
 
@@ -316,7 +318,7 @@ To compile the Android client APK, Java relay JAR, and Rust native binary, and p
   cd application
   ./gradlew assembleRelease
   ```
-  *(Generates `application/app/build/outputs/apk/release/arut-release-unsigned.apk`)*
+  *(Generates `application/app/build/outputs/apk/release/arut-release.apk`; falls back to debug signing unless release signing is configured or `REQUIRE_RELEASE_SIGNING=1` is set)*
 
 - **Java Relay Server (`relay/java/`):**
   ```bash
@@ -368,38 +370,35 @@ cargo clippy -- -D warnings
 
 ### 1. Enabling Verbose Runtime Logs
 
+Neither relay uses `RUST_LOG` or `java.util.logging.config.file`. Both use the global `-v` / `--verbose` flag to switch to `DEBUG` logging and disable the pinned live status display:
+
 - **Rust Relay Server:**
   ```bash
   # Windows CMD
-  set RUST_LOG=trace
-  arut run
+  arut -v run
 
   # Linux / macOS
-  RUST_LOG=trace ./arut run
+  ./arut -v run
   ```
 
 - **Java Relay Server:**
-  Run with verbose JVM logging flags:
   ```bash
-  java -Djava.util.logging.config.file=logging.properties -jar arut.jar run
+  java -jar arut.jar -v run
   ```
+  *(On Windows, set `ARUT_ANSI=1` to force ANSI live status output when `-v` is not enabled; launcher scripts set this automatically.)*
 
 ### 2. Inspecting Device-Side Traffic with Wireshark
 
 To capture and analyze packets passing through the ARUT reverse tethering tunnel:
 
-1. **Log ADB Tunnel Traffic:**
+1. **Verify Reverse Port Forwarding:**
    ```bash
-   adb forward tcp:26074 tcp:26074
+   adb reverse --list
    ```
+   *(Expected mapping: `<transport> localabstract:arut tcp:26074`, e.g. `host-15 localabstract:arut tcp:26074`)*
 2. **Capture Android VPN Interface with `tcpdump` (if rooted/emulated):**
    ```bash
    adb shell tcpdump -i any -w /sdcard/arut_traffic.pcap
    adb pull /sdcard/arut_traffic.pcap .
    wireshark arut_traffic.pcap
    ```
-3. **Verify Reverse Port Forwarding:**
-   ```bash
-   adb reverse --list
-   ```
-   *(Expected output: `localabstract:arut tcp:26074`)*

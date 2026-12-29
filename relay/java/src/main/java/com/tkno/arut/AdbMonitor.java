@@ -35,13 +35,17 @@ public class AdbMonitor {
 
     public interface AdbDevicesCallback {
         void onNewDeviceConnected(String serial);
+
+        default void onDeviceDisconnected(String serial) {
+            // optional hook
+        }
     }
 
     private static final String TAG = AdbMonitor.class.getSimpleName();
     private static final int ADBD_PORT = 5037;
 
     private static final String TRACK_DEVICES_REQUEST = "0012host:track-devices";
-    private static final int BUFFER_SIZE = 1024;
+    private static final int BUFFER_SIZE = 4096;
     private static final int LENGTH_FIELD_SIZE = 4;
     private static final int OKAY_SIZE = 4;
     private static final long RETRY_DELAY_ADB_DAEMON_OK = 1000;
@@ -49,12 +53,18 @@ public class AdbMonitor {
 
     private List<String> connectedDevices = new ArrayList<>();
 
-    private AdbDevicesCallback callback;
+    private final String adbPath;
+    private final AdbDevicesCallback callback;
 
-    private static final byte[] BUFFER = new byte[BUFFER_SIZE]; // used only locally to avoid allocations, so static is ok
+    private final byte[] buffer = new byte[BUFFER_SIZE];
     private final ByteBuffer socketBuffer = ByteBuffer.allocate(BUFFER_SIZE);
 
     public AdbMonitor(AdbDevicesCallback callback) {
+        this("adb", callback);
+    }
+
+    public AdbMonitor(String adbPath, AdbDevicesCallback callback) {
+        this.adbPath = adbPath;
         this.callback = callback;
     }
 
@@ -64,6 +74,10 @@ public class AdbMonitor {
                 trackDevices();
             } catch (Exception e) {
                 Log.e(TAG, "Failed to monitor adb devices", e);
+                for (String serial : connectedDevices) {
+                    callback.onDeviceDisconnected(serial);
+                }
+                connectedDevices.clear();
                 repairAdbDaemon();
             }
         }
@@ -104,10 +118,10 @@ public class AdbMonitor {
                 continue;
             }
             socketBuffer.flip();
-            socketBuffer.get(BUFFER, 0, OKAY_SIZE);
+            socketBuffer.get(buffer, 0, OKAY_SIZE);
             socketBuffer.compact();
             socketBuffer.flip();
-            String text = new String(BUFFER, 0, OKAY_SIZE, StandardCharsets.US_ASCII);
+            String text = new String(buffer, 0, OKAY_SIZE, StandardCharsets.US_ASCII);
             return "OKAY".equals(text);
         }
         return false;
@@ -124,7 +138,6 @@ public class AdbMonitor {
 
     private void fillBufferFrom(ReadableByteChannel channel) throws IOException {
         socketBuffer.compact();
-        int r;
         if (channel.read(socketBuffer) == -1) {
             throw new EOFException("ADB daemon closed the track-devices connexion");
         }
@@ -135,16 +148,11 @@ public class AdbMonitor {
         if (input.remaining() < LENGTH_FIELD_SIZE) {
             return null;
         }
-        // each packet contains 4 bytes representing the String length in hexa, followed by a list of device states, one per line;
-        // each line contains: the device serial, `\t', the state, '\n'
-        // for example: "00360123456789abcdef\tdevice\nfedcba9876543210\tunauthorized\n":
-        //  - 0036 indicates that the data is 0x36 (54) bytes length
-        //  - the device with serial 0123456789abcdef is connected
-        //  - the device with serial fedcba9876543210 is unauthorized
         int startPosition = input.position();
-        input.get(BUFFER, 0, LENGTH_FIELD_SIZE);
-        int length = parseLength(BUFFER);
-        if (length > BUFFER.length) {
+        byte[] tmp = new byte[BUFFER_SIZE];
+        input.get(tmp, 0, LENGTH_FIELD_SIZE);
+        int length = parseLength(tmp);
+        if (length > BUFFER_SIZE - LENGTH_FIELD_SIZE) {
             throw new IllegalArgumentException("Packet size should not be that big: " + length);
         }
         if (input.remaining() < length) {
@@ -152,12 +160,17 @@ public class AdbMonitor {
             input.position(startPosition);
             return null;
         }
-        input.get(BUFFER, 0, length);
-        return new String(BUFFER, 0, length, StandardCharsets.UTF_8);
+        input.get(tmp, 0, length);
+        return new String(tmp, 0, length, StandardCharsets.UTF_8);
     }
 
     void handlePacket(String packet) {
         List<String> currentConnectedDevices = parseConnectedDevices(packet);
+        for (String serial : connectedDevices) {
+            if (!currentConnectedDevices.contains(serial)) {
+                callback.onDeviceDisconnected(serial);
+            }
+        }
         for (String serial : currentConnectedDevices) {
             if (!connectedDevices.contains(serial)) {
                 callback.onNewDeviceConnected(serial);
@@ -194,7 +207,7 @@ public class AdbMonitor {
         return result;
     }
 
-    private static void repairAdbDaemon() {
+    private void repairAdbDaemon() {
         if (startAdbDaemon()) {
             sleep(RETRY_DELAY_ADB_DAEMON_OK);
         } else {
@@ -202,10 +215,10 @@ public class AdbMonitor {
         }
     }
 
-    private static boolean startAdbDaemon() {
-        Log.i(TAG, "Restarting adb deamon");
+    private boolean startAdbDaemon() {
+        Log.i(TAG, "Restarting adb daemon");
         try {
-            Process process = new ProcessBuilder("adb", "start-server")
+            Process process = new ProcessBuilder(adbPath, "start-server")
                     .redirectOutput(ProcessBuilder.Redirect.INHERIT)
                     .redirectError(ProcessBuilder.Redirect.INHERIT).start();
             int exitCode = process.waitFor();

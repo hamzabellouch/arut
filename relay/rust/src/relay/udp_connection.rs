@@ -15,12 +15,14 @@
  */
 
 use log::*;
+use mio::event::Event;
 use mio::net::UdpSocket;
-use mio::{Event, PollOpt, Ready, Token};
+use mio::{Interest, Token};
 use std::cell::RefCell;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::binary;
@@ -31,6 +33,7 @@ use super::ipv4_header::Ipv4Header;
 use super::ipv4_packet::{Ipv4Packet, MAX_PACKET_LENGTH};
 use super::packetizer::Packetizer;
 use super::selector::Selector;
+use super::stats::RelayStats;
 use super::transport_header::TransportHeader;
 
 const TAG: &str = "UdpConnection";
@@ -41,12 +44,13 @@ pub struct UdpConnection {
     id: ConnectionId,
     client: Weak<RefCell<Client>>,
     socket: UdpSocket,
-    interests: Ready,
+    interests: Interest,
     token: Token,
     client_to_network: DatagramBuffer,
     network_to_client: Packetizer,
     closed: bool,
     idle_since: Instant,
+    stats: Arc<RelayStats>,
 }
 
 impl UdpConnection {
@@ -55,13 +59,14 @@ impl UdpConnection {
         selector: &mut Selector,
         id: ConnectionId,
         client: Weak<RefCell<Client>>,
+        stats: Arc<RelayStats>,
         ipv4_header: Ipv4Header,
         transport_header: TransportHeader,
     ) -> io::Result<Rc<RefCell<Self>>> {
-        cx_info!(target: TAG, id, "Open");
+        cx_debug!(target: TAG, id, "Open");
         let socket = Self::create_socket(&id)?;
         let packetizer = Packetizer::new(&ipv4_header, &transport_header);
-        let interests = Ready::readable();
+        let interests = Interest::READABLE;
         let rc = Rc::new(RefCell::new(Self {
             id,
             client,
@@ -72,65 +77,75 @@ impl UdpConnection {
             network_to_client: packetizer,
             closed: false,
             idle_since: Instant::now(),
+            stats: stats.clone(),
         }));
 
         {
             let mut self_ref = rc.borrow_mut();
 
             let rc2 = rc.clone();
-            // must anotate selector type: https://stackoverflow.com/a/44004103/1987178
-            let handler =
-                move |selector: &mut Selector, event| rc2.borrow_mut().on_ready(selector, event);
-            let token =
-                selector.register(&self_ref.socket, handler, interests, PollOpt::level())?;
+            // must annotate selector type: https://stackoverflow.com/a/44004103/1987178
+            let handler = move |selector: &mut Selector, event: &Event| {
+                rc2.borrow_mut().on_ready(selector, event)
+            };
+            let token = selector.register(&mut self_ref.socket, handler, interests)?;
             self_ref.token = token;
         }
+        stats.inc_udp();
         Ok(rc)
     }
 
     fn create_socket(id: &ConnectionId) -> io::Result<UdpSocket> {
         let autobind_addr = SocketAddr::new(Ipv4Addr::new(0, 0, 0, 0).into(), 0);
-        let udp_socket = UdpSocket::bind(&autobind_addr)?;
+        let udp_socket = UdpSocket::bind(autobind_addr)?;
         udp_socket.connect(id.rewritten_destination().into())?;
         Ok(udp_socket)
     }
 
     fn remove_from_router(&self) {
         // route is embedded in router which is embedded in client: the client necessarily exists
-        let client_rc = self.client.upgrade().expect("Expected client not found");
-        let mut client = client_rc.borrow_mut();
-        client.router().remove(self);
+        if let Some(client_rc) = self.client.upgrade() {
+            let mut client = client_rc.borrow_mut();
+            client.router().remove(self);
+        }
     }
 
-    fn on_ready(&mut self, selector: &mut Selector, event: Event) {
-        #[allow(clippy::match_wild_err_arm)]
+    fn on_ready(&mut self, selector: &mut Selector, event: &Event) {
         match self.process(selector, event) {
             Ok(_) => (),
             Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => {
                 cx_debug!(target: TAG, self.id, "Spurious event, ignoring")
             }
-            Err(_) => panic!("Unexpected unhandled error"),
+            Err(err) => {
+                cx_error!(target: TAG, self.id, "Unhandled UDP error: {}", err);
+                if !self.closed {
+                    self.close(selector);
+                    self.remove_from_router();
+                }
+            }
         }
     }
 
     // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
-    fn process(&mut self, selector: &mut Selector, event: Event) -> io::Result<()> {
+    fn process(&mut self, selector: &mut Selector, event: &Event) -> io::Result<()> {
         if !self.closed {
             self.touch();
-            let ready = event.readiness();
-            if ready.is_readable() || ready.is_writable() {
-                if ready.is_writable() {
-                    self.process_send(selector)?;
+            if event.is_writable() {
+                match self.process_send(selector) {
+                    Ok(_) => (),
+                    Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => (),
+                    Err(err) => return Err(err),
                 }
-                if !self.closed && ready.is_readable() {
-                    self.process_receive(selector)?;
+            }
+            if !self.closed && event.is_readable() {
+                match self.process_receive(selector) {
+                    Ok(_) => (),
+                    Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => (),
+                    Err(err) => return Err(err),
                 }
-                if !self.closed {
-                    self.update_interests(selector);
-                }
-            } else {
-                // error or hup
-                self.close(selector);
+            }
+            if !self.closed {
+                self.update_interests(selector);
             }
             if self.closed {
                 // on_ready is not called from the router, so the connection must remove itself
@@ -142,24 +157,23 @@ impl UdpConnection {
 
     // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
     fn process_send(&mut self, selector: &mut Selector) -> io::Result<()> {
-        match self.write() {
-            Ok(_) => (),
-            Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => {
-                cx_debug!(target: TAG, self.id, "Spurious event, ignoring")
-            }
-            Err(err) => {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    // rethrow
-                    return Err(err);
+        while !self.client_to_network.is_empty() && !self.closed {
+            match self.write() {
+                Ok(_) => (),
+                Err(ref err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(());
                 }
-                cx_error!(
-                    target: TAG,
-                    self.id,
-                    "Cannot write: [{:?}] {}",
-                    err.kind(),
-                    err
-                );
-                self.close(selector);
+                Err(err) => {
+                    cx_error!(
+                        target: TAG,
+                        self.id,
+                        "Cannot write: [{:?}] {}",
+                        err.kind(),
+                        err
+                    );
+                    self.close(selector);
+                    return Ok(());
+                }
             }
         }
         Ok(())
@@ -167,21 +181,33 @@ impl UdpConnection {
 
     // return Err(err) with err.kind() == io::ErrorKind::WouldBlock on spurious event
     fn process_receive(&mut self, selector: &mut Selector) -> io::Result<()> {
-        match self.read(selector) {
-            Ok(_) => (),
-            Err(err) => {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    // rethrow
-                    return Err(err);
+        while !self.closed {
+            match self.read(selector) {
+                Ok(_) => (),
+                Err(err) => {
+                    if err.kind() == io::ErrorKind::WouldBlock {
+                        return Err(err);
+                    }
+                    #[cfg(windows)]
+                    if err.kind() == io::ErrorKind::ConnectionReset {
+                        // Windows reports ICMP Port Unreachable as WSAECONNRESET on connected UDP sockets
+                        cx_debug!(
+                            target: TAG,
+                            self.id,
+                            "Ignoring ICMP port unreachable (WSAECONNRESET)"
+                        );
+                        return Ok(());
+                    }
+                    cx_error!(
+                        target: TAG,
+                        self.id,
+                        "Cannot read: [{:?}] {}",
+                        err.kind(),
+                        err
+                    );
+                    self.close(selector);
+                    return Ok(());
                 }
-                cx_error!(
-                    target: TAG,
-                    self.id,
-                    "Cannot read: [{:?}] {}",
-                    err.kind(),
-                    err
-                );
-                self.close(selector);
             }
         }
         Ok(())
@@ -222,17 +248,18 @@ impl UdpConnection {
 
     fn update_interests(&mut self, selector: &mut Selector) {
         let ready = if self.client_to_network.is_empty() {
-            Ready::readable()
+            Interest::READABLE
         } else {
-            Ready::readable() | Ready::writable()
+            Interest::READABLE | Interest::WRITABLE
         };
         cx_debug!(target: TAG, self.id, "interests: {:?}", ready);
         if self.interests != ready {
             // interests must be changed
             self.interests = ready;
-            selector
-                .reregister(&self.socket, self.token, ready, PollOpt::level())
-                .expect("Cannot register on poll");
+            if let Err(err) = selector.reregister(&mut self.socket, self.token, ready) {
+                cx_warn!(target: TAG, self.id, "Cannot reregister UDP socket: {}", err);
+                self.close(selector);
+            }
         }
     }
 
@@ -269,9 +296,13 @@ impl Connection for UdpConnection {
     }
 
     fn close(&mut self, selector: &mut Selector) {
-        cx_info!(target: TAG, self.id, "Close");
+        if self.closed {
+            return;
+        }
+        cx_debug!(target: TAG, self.id, "Close");
         self.closed = true;
-        if let Err(err) = selector.deregister(&self.socket, self.token) {
+        self.stats.dec_udp();
+        if let Err(err) = selector.deregister(&mut self.socket, self.token) {
             // do not panic, this can happen in mio
             // see <https://github.com/hamzabellouch/arut/issues/136>
             cx_warn!(
@@ -280,6 +311,7 @@ impl Connection for UdpConnection {
                 "Fail to deregister UDP stream: {:?}",
                 err
             );
+            selector.forget_token(self.token);
         }
         // socket will be closed by RAII
     }

@@ -15,7 +15,8 @@
  */
 
 use log::*;
-use mio::{Event, Evented, Events, Poll, PollOpt, Ready, Token};
+use mio::event::{Event, Source};
+use mio::{Events, Interest, Poll, Token};
 use slab::Slab;
 use std::io;
 use std::rc::Rc;
@@ -24,14 +25,14 @@ use std::time::Duration;
 const TAG: &str = "Selector";
 
 pub trait EventHandler {
-    fn on_ready(&self, selector: &mut Selector, event: Event);
+    fn on_ready(&self, selector: &mut Selector, event: &Event);
 }
 
 impl<F> EventHandler for F
 where
-    F: Fn(&mut Selector, Event),
+    F: Fn(&mut Selector, &Event),
 {
-    fn on_ready(&self, selector: &mut Selector, event: Event) {
+    fn on_ready(&self, selector: &mut Selector, event: &Event) {
         self(selector, event);
     }
 }
@@ -52,19 +53,18 @@ impl Selector {
         })
     }
 
-    pub fn register<E, H>(
+    pub fn register<S, H>(
         &mut self,
-        handle: &E,
+        handle: &mut S,
         handler: H,
-        interest: Ready,
-        opts: PollOpt,
+        interest: Interest,
     ) -> io::Result<Token>
     where
-        E: Evented + ?Sized,
+        S: Source + ?Sized,
         H: EventHandler + 'static,
     {
         let token = Token(self.handlers.insert(Rc::new(handler)));
-        if let Err(err) = self.poll.register(handle, token, interest, opts) {
+        if let Err(err) = self.poll.registry().register(handle, token, interest) {
             // remove the token we just added
             self.handlers.remove(token.0);
             Err(err)
@@ -73,48 +73,73 @@ impl Selector {
         }
     }
 
-    pub fn reregister<E>(
+    pub fn reregister<S>(
         &mut self,
-        handle: &E,
+        handle: &mut S,
         token: Token,
-        interest: Ready,
-        opts: PollOpt,
+        interest: Interest,
     ) -> io::Result<()>
     where
-        E: Evented + ?Sized,
+        S: Source + ?Sized,
     {
-        self.poll.reregister(handle, token, interest, opts)
+        self.poll.registry().reregister(handle, token, interest)
     }
 
-    pub fn deregister<E>(&mut self, handle: &E, token: Token) -> io::Result<()>
+    /// Temporarily stop receiving events for `handle` without removing its handler token.
+    pub fn suspend<S>(&mut self, handle: &mut S) -> io::Result<()>
     where
-        E: Evented + ?Sized,
+        S: Source + ?Sized,
     {
-        self.poll.deregister(handle)?;
+        self.poll.registry().deregister(handle)
+    }
+
+    /// Re-register a previously suspended `handle` using its existing `token`.
+    pub fn resume<S>(
+        &mut self,
+        handle: &mut S,
+        token: Token,
+        interest: Interest,
+    ) -> io::Result<()>
+    where
+        S: Source + ?Sized,
+    {
+        self.poll.registry().register(handle, token, interest)
+    }
+
+    pub fn deregister<S>(&mut self, handle: &mut S, token: Token) -> io::Result<()>
+    where
+        S: Source + ?Sized,
+    {
+        self.poll.registry().deregister(handle)?;
         // remove them before next poll()
         self.tokens_to_remove.push(token);
         Ok(())
     }
 
+    pub fn forget_token(&mut self, token: Token) {
+        self.tokens_to_remove.push(token);
+    }
+
     fn clean_removed_tokens(&mut self) {
         for &token in &self.tokens_to_remove {
-            self.handlers.remove(token.0);
+            if self.handlers.contains(token.0) {
+                self.handlers.remove(token.0);
+            }
         }
         self.tokens_to_remove.clear();
     }
 
-    pub fn poll(&mut self, events: &mut Events, timeout: Option<Duration>) -> io::Result<usize> {
+    pub fn poll(&mut self, events: &mut Events, timeout: Option<Duration>) -> io::Result<()> {
         self.poll.poll(events, timeout)
     }
 
     pub fn run_handlers(&mut self, events: &Events) {
         for event in events {
             debug!(target: TAG, "event={:?}", event);
-            let handler = self
-                .handlers
-                .get_mut(event.token().0)
-                .expect("Token not found")
-                .clone();
+            let handler = match self.handlers.get(event.token().0) {
+                Some(h) => h.clone(),
+                None => continue,
+            };
             handler.on_ready(self, event);
         }
 

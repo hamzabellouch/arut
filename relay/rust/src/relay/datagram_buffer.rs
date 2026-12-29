@@ -73,13 +73,15 @@ impl DatagramBuffer {
             !self.is_empty(),
             "DatagramBuffer.write_to() called while empty"
         );
-        let length = self.read_length() as usize;
-        let source_slice = &self.buf[self.tail..self.tail + length];
-        self.tail += length;
-        if self.tail >= self.circular_buffer_length {
-            self.tail = 0;
-        }
+        let length = BigEndian::read_u16(&self.buf[self.tail..self.tail + HEADER_LENGTH]) as usize;
+        let data_start = self.tail + HEADER_LENGTH;
+        let source_slice = &self.buf[data_start..data_start + length];
         let w = destination.send(source_slice)?;
+        let mut next_tail = data_start + length;
+        if next_tail >= self.circular_buffer_length {
+            next_tail = 0;
+        }
+        self.tail = next_tail;
         if w != length {
             error!(
                 target: TAG,
@@ -116,11 +118,6 @@ impl DatagramBuffer {
         Ok(())
     }
 
-    fn read_length(&mut self) -> u16 {
-        self.tail += 2;
-        BigEndian::read_u16(&self.buf[self.tail - 2..self.tail])
-    }
-
     fn write_length(&mut self, length: u16) {
         BigEndian::write_u16(&mut self.buf[self.head..self.head + 2], length);
         self.head += 2;
@@ -131,6 +128,21 @@ impl DatagramBuffer {
 mod tests {
     use super::*;
     use crate::relay::datagram::tests::MockDatagramSocket;
+
+    struct WouldBlockOnceSocket {
+        failed: bool,
+        inner: MockDatagramSocket,
+    }
+
+    impl DatagramSender for WouldBlockOnceSocket {
+        fn send(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if !self.failed {
+                self.failed = true;
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "would block"));
+            }
+            self.inner.send(buf)
+        }
+    }
 
     fn create_datagram(length: u8) -> Vec<u8> {
         (0..length).collect()
@@ -192,5 +204,24 @@ mod tests {
         let mut mock = MockDatagramSocket::new();
         datagram_buffer.write_to(&mut mock).unwrap();
         mock.data().to_vec()
+    }
+
+    #[test]
+    fn preserves_datagram_on_would_block() {
+        let datagram = create_datagram(7);
+        let mut datagram_buffer = DatagramBuffer::new(32);
+        datagram_buffer.read_from(&datagram).unwrap();
+
+        let mut sock = WouldBlockOnceSocket {
+            failed: false,
+            inner: MockDatagramSocket::new(),
+        };
+        let err = datagram_buffer.write_to(&mut sock).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(!datagram_buffer.is_empty());
+
+        datagram_buffer.write_to(&mut sock).unwrap();
+        assert!(datagram_buffer.is_empty());
+        assert_eq!(sock.inner.data(), &datagram[..]);
     }
 }

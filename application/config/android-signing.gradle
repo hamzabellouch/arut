@@ -1,27 +1,86 @@
-// Load extra properties from local.properties if present
-def localProperties = new Properties()
-def localPropertiesFile = rootProject.file('local.properties')
-if (localPropertiesFile.exists()) {
-    localProperties.load(new FileInputStream(localPropertiesFile))
-    localProperties.each { name, value ->
-        if (!project.hasProperty(name)) {
-            project.ext.set(name, value)
+// Load release signing properties without storing secrets or keystore paths in the ARUT repo.
+// Lookup order (highest priority first):
+//   1. Environment variables (RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD)
+//   2. Gradle properties (e.g. ~/.gradle/gradle.properties or -P...)
+//   3. External user file: ~/.arut/signing.properties (recommended; outside the ARUT folder)
+//   4. Gitignored application/local.properties (legacy local fallback)
+def loadProps = { File f ->
+    def props = new Properties()
+    if (f != null && f.exists()) {
+        f.withInputStream { stream ->
+            props.load(stream)
         }
     }
+    return props
 }
 
-if (project.hasProperty("RELEASE_STORE_FILE")) {
+def externalSigningFile = new File(System.getProperty('user.home'), '.arut/signing.properties')
+def externalProps = loadProps(externalSigningFile)
+def localProps = loadProps(rootProject.file('local.properties'))
+
+def resolveSigningProp = { String key ->
+    def envVal = System.getenv(key)
+    if (envVal != null && !envVal.trim().isEmpty()) {
+        return envVal
+    }
+    if (project.hasProperty(key)) {
+        def projVal = project.findProperty(key)?.toString()
+        if (projVal != null && !projVal.trim().isEmpty()) {
+            return projVal
+        }
+    }
+    def extVal = externalProps.getProperty(key)
+    if (extVal != null && !extVal.trim().isEmpty()) {
+        return extVal
+    }
+    def localVal = localProps.getProperty(key)
+    if (localVal != null && !localVal.trim().isEmpty()) {
+        return localVal
+    }
+    return null
+}
+
+def resolvedStoreFile = resolveSigningProp('RELEASE_STORE_FILE')
+def resolvedStorePassword = resolveSigningProp('RELEASE_STORE_PASSWORD')
+def resolvedKeyAlias = resolveSigningProp('RELEASE_KEY_ALIAS')
+def resolvedKeyPassword = resolveSigningProp('RELEASE_KEY_PASSWORD') ?: resolvedStorePassword
+
+def hasAllSigningProps = resolvedStoreFile != null
+        && resolvedStorePassword != null
+        && resolvedKeyAlias != null
+def hasAndroidStudioSigning = project.hasProperty('android.injected.signing.store.file')
+
+if (hasAllSigningProps) {
+    def keystoreFile = new File(resolvedStoreFile)
+    if (!keystoreFile.isFile()) {
+        throw new GradleException(
+                'Release signing keystore file configured by RELEASE_STORE_FILE does not exist. '
+                        + 'Check your external signing configuration outside the ARUT repository.'
+        )
+    }
     android.signingConfigs {
         release {
-            storeFile file(RELEASE_STORE_FILE)
-            storePassword project.findProperty("RELEASE_STORE_PASSWORD") ?: ""
-            keyAlias project.findProperty("RELEASE_KEY_ALIAS") ?: ""
-            keyPassword project.findProperty("RELEASE_KEY_PASSWORD") ?: (project.findProperty("RELEASE_STORE_PASSWORD") ?: "")
+            storeFile keystoreFile
+            storePassword resolvedStorePassword
+            keyAlias resolvedKeyAlias
+            keyPassword resolvedKeyPassword
         }
     }
     android.buildTypes.release.signingConfig = android.signingConfigs.release
-} else {
-    // Fallback to debug signature so APK is always signed and installable on devices
+} else if (!hasAndroidStudioSigning) {
+    def requireReleaseSigning = '1'.equals(System.getenv('REQUIRE_RELEASE_SIGNING'))
+            || 'true'.equalsIgnoreCase(System.getenv('REQUIRE_RELEASE_SIGNING'))
+    def isReleaseTask = gradle.startParameter.taskNames.any { it.toLowerCase(Locale.ENGLISH).contains('release') }
+    if (requireReleaseSigning && isReleaseTask) {
+        throw new GradleException(
+                'Release signing is required (REQUIRE_RELEASE_SIGNING is enabled) but not configured. '
+                        + 'Sign via Android Studio or define RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, '
+                        + 'and RELEASE_KEY_ALIAS in ~/.arut/signing.properties or environment variables.'
+        )
+    }
+    if (isReleaseTask) {
+        logger.warn('[WARN] Release signing is not configured; falling back to debug key (not for official releases).')
+    }
+    // Fallback to debug signature so contributors can build and install APKs out of the box
     android.buildTypes.release.signingConfig = android.signingConfigs.debug
 }
-

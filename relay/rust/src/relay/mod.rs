@@ -15,6 +15,7 @@
  */
 
 pub use self::relay::Relay;
+pub use self::stats::{RelayStats, StatsSnapshot, StatusPhase};
 pub mod byte_buffer;
 
 mod binary;
@@ -36,6 +37,7 @@ mod packetizer;
 mod relay;
 mod router;
 mod selector;
+mod stats;
 mod stream_buffer;
 mod tcp_connection;
 mod tcp_header;

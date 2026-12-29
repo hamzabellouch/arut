@@ -37,20 +37,35 @@ pub struct Ipv4HeaderData {
     destination: u32,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Protocol {
     Tcp,
     Udp,
     Other,
 }
 
+pub const MIN_IPV4_HEADER_LENGTH: u8 = 20;
+
 #[allow(dead_code)]
 impl Ipv4HeaderData {
-    pub fn parse(raw: &[u8]) -> Self {
-        Self {
-            _version: raw[0] >> 4,
-            header_length: (raw[0] & 0xf) << 2,
-            total_length: BigEndian::read_u16(&raw[2..4]),
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.len() < MIN_IPV4_HEADER_LENGTH as usize {
+            return None;
+        }
+        let version = raw[0] >> 4;
+        let header_length = (raw[0] & 0xf) << 2;
+        let total_length = BigEndian::read_u16(&raw[2..4]);
+        if version != 4
+            || header_length < MIN_IPV4_HEADER_LENGTH
+            || total_length < u16::from(header_length)
+            || raw.len() < usize::from(header_length)
+        {
+            return None;
+        }
+        Some(Self {
+            _version: version,
+            header_length,
+            total_length,
             protocol: match raw[9] {
                 6 => Protocol::Tcp,
                 17 => Protocol::Udp,
@@ -58,7 +73,7 @@ impl Ipv4HeaderData {
             },
             source: BigEndian::read_u32(&raw[12..16]),
             destination: BigEndian::read_u32(&raw[16..20]),
-        }
+        })
     }
 
     pub fn bind<'c, 'a: 'c, 'b: 'c>(&'a self, raw: &'b [u8]) -> Ipv4Header<'c> {
@@ -90,16 +105,21 @@ impl Ipv4HeaderData {
     }
 }
 
-pub fn peek_version_length(raw: &[u8]) -> Option<(u8, u16)> {
+pub fn peek_version_header_total_length(raw: &[u8]) -> Option<(u8, u8, u16)> {
     if raw.len() >= 4 {
         // version is stored in the 4 first bits
         let version = raw[0] >> 4;
+        let header_length = (raw[0] & 0xf) << 2;
         // packet length is 16 bits starting at offset 2
-        let length = BigEndian::read_u16(&raw[2..4]);
-        Some((version, length))
+        let total_length = BigEndian::read_u16(&raw[2..4]);
+        Some((version, header_length, total_length))
     } else {
         None
     }
+}
+
+pub fn peek_version_length(raw: &[u8]) -> Option<(u8, u16)> {
+    peek_version_header_total_length(raw).map(|(version, _, total_length)| (version, total_length))
 }
 
 // shared definition for Ipv4Header and Ipv4HeaderMut
@@ -230,7 +250,7 @@ mod tests {
     #[test]
     fn parse_header() {
         let raw = &create_header()[..];
-        let data = Ipv4HeaderData::parse(raw);
+        let data = Ipv4HeaderData::parse(raw).unwrap();
         assert_eq!(4, data._version);
         assert_eq!(20, data.header_length);
         assert_eq!(28, data.total_length);
@@ -242,7 +262,7 @@ mod tests {
     #[test]
     fn edit_header() {
         let raw = &mut create_header()[..];
-        let mut header_data = Ipv4HeaderData::parse(raw);
+        let mut header_data = Ipv4HeaderData::parse(raw).unwrap();
         let mut header = header_data.bind_mut(raw);
 
         header.set_source(0x87654321);
@@ -274,7 +294,7 @@ mod tests {
     #[test]
     fn compute_checksum() {
         let raw = &mut create_header()[..];
-        let mut header_data = Ipv4HeaderData::parse(raw);
+        let mut header_data = Ipv4HeaderData::parse(raw).unwrap();
         let mut header = header_data.bind_mut(raw);
 
         // set a fake checksum value to assert that it is correctly computed

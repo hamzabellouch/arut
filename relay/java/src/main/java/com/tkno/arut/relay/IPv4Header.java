@@ -51,35 +51,57 @@ public class IPv4Header {
     private byte version;
     private int headerLength;
     private int totalLength;
+    private int rawProtocol;
     private Protocol protocol;
     private int source;
     private int destination;
+    private boolean malformed;
 
     public IPv4Header(ByteBuffer raw) {
         assert raw.limit() >= MIN_IPV4_HEADER_LENGTH : "IPv4 headers length must be at least 20 bytes";
         this.raw = raw;
 
         byte versionAndIHL = raw.get(0);
-        version = (byte) (versionAndIHL >> 4);
+        version = (byte) ((versionAndIHL & 0xf0) >>> 4);
 
         byte ihl = (byte) (versionAndIHL & 0xf);
         headerLength = ihl << 2;
+        if (headerLength < MIN_IPV4_HEADER_LENGTH || headerLength > raw.limit()) {
+            malformed = true;
+            protocol = Protocol.OTHER;
+            return;
+        }
 
         raw.limit(headerLength);
 
         totalLength = Short.toUnsignedInt(raw.getShort(2));
-        //raw.limit(); // by design
-        //assert totalLength == Binary.unsigned(raw.getShort(2)) : "Inconsistent packet length";
+        if (totalLength < headerLength) {
+            malformed = true;
+            protocol = Protocol.OTHER;
+            return;
+        }
 
-        int protocolNumber = Short.toUnsignedInt(raw.get(9));
-        protocol = Protocol.fromNumber(protocolNumber);
+        rawProtocol = Byte.toUnsignedInt(raw.get(9));
+        protocol = Protocol.fromNumber(rawProtocol);
 
         source = raw.getInt(12);
         destination = raw.getInt(16);
     }
 
+    public boolean isMalformed() {
+        return malformed;
+    }
+
+    public int getVersion() {
+        return version;
+    }
+
+    public int getRawProtocol() {
+        return rawProtocol;
+    }
+
     public boolean isSupported() {
-        return version == 4 && protocol != Protocol.OTHER;
+        return !malformed && version == 4 && protocol != Protocol.OTHER;
     }
 
     public Protocol getProtocol() {

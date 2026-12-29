@@ -51,6 +51,8 @@ pub enum Termination {
     Value(i32),
     #[cfg(unix)]
     Signal(i32),
+    #[cfg(not(unix))]
+    Unknown,
 }
 
 impl Termination {
@@ -58,9 +60,9 @@ impl Termination {
         match status.code() {
             Some(code) => Termination::Value(code),
             #[cfg(unix)]
-            None => Termination::Signal(status.signal().unwrap()),
+            None => Termination::Signal(status.signal().unwrap_or(-1)),
             #[cfg(not(unix))]
-            None => panic!("Unexpected signal termination on non-unix system"),
+            None => Termination::Unknown,
         }
     }
 }
@@ -102,6 +104,10 @@ impl fmt::Display for ProcessStatusError {
             #[cfg(unix)]
             Termination::Signal(sig) => {
                 write!(f, "Command {} terminated by signal {}", self.cmd, sig)
+            }
+            #[cfg(not(unix))]
+            Termination::Unknown => {
+                write!(f, "Command {} terminated abnormally", self.cmd)
             }
         }
     }

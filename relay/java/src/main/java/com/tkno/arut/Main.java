@@ -18,12 +18,12 @@ package com.tkno.arut;
 
 import com.tkno.arut.relay.Log;
 import com.tkno.arut.relay.Relay;
+import com.tkno.arut.relay.RelayStats;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -35,7 +35,13 @@ import java.util.regex.Pattern;
 public final class Main {
     private static final String TAG = "ARUT";
     private static final String NL = System.lineSeparator();
-    private static final String REQUIRED_APK_VERSION_CODE = "9";
+    private static final String REQUIRED_APK_VERSION_CODE = "11";
+    private static final String VERSION = "0.1.0-beta";
+    private static final double NANOS_PER_SECOND = 1_000_000_000.0;
+    private static final double SPEED_SAMPLE_INTERVAL_SECS = 0.95;
+    private static final int SAMPLE_ARRAY_LEN = 3;
+    private static final int SPEED_ARRAY_LEN = 2;
+    private static volatile RelayStats activeStats;
 
     private Main() {
         // not instantiable
@@ -216,9 +222,9 @@ public final class Main {
                         + "If -d is given, then make the Android device use the specified\n"
                         + "DNS server(s). Otherwise, use 8.8.8.8 (Google public DNS).\n"
                         + "If -r is given, then only reverse tether the specified routes.\n"
+                        + "Otherwise, use 0.0.0.0/0 (redirect the whole traffic).\n"
                         + "If -p is given, then make the relay server listen on the specified\n"
                         + "port. Otherwise, use port 26074.\n"
-                        + "Otherwise, use 0.0.0.0/0 (redirect the whole traffic).\n"
                         + "If the client is already started, then do nothing, and ignore\n"
                         + "the other parameters.\n"
                         + "10.0.2.2 is mapped to the host 'localhost'.";
@@ -272,7 +278,7 @@ public final class Main {
             @Override
             String getDescription() {
                 return "Set up the 'adb reverse' tunnel.\n"
-                        + "If a device is unplugged then plugged back while ARE is\n"
+                        + "If a device is unplugged then plugged back while ARUT is\n"
                         + "active, resetting the tunnel is sufficient to get the\n"
                         + "connection back.";
             }
@@ -307,9 +313,46 @@ public final class Main {
         abstract void execute(CommandLineArguments args) throws Exception;
     }
 
+    private static boolean isIncompatibleInstallError(String output) {
+        return output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+                || output.contains("INSTALL_FAILED_VERSION_DOWNGRADE")
+                || output.contains("INSTALL_FAILED_SHARED_USER_INCOMPATIBLE")
+                || output.contains("INSTALL_FAILED_DUPLICATE_PERMISSION");
+    }
+
     private static void cmdInstall(String serial) throws InterruptedException, IOException, CommandExecutionException {
         Log.i(TAG, "Installing ARUT client...");
-        execAdb(serial, "install", "-r", getApkPath());
+        String apkPath = getApkPath();
+        List<String> command = createAdbCommand(serial, "install", "-r", apkPath);
+        Log.d(TAG, "Execute: " + command);
+        ProcessBuilder processBuilder = new ProcessBuilder(command);
+        processBuilder.redirectErrorStream(true);
+        Process process = processBuilder.start();
+        StringBuilder output = new StringBuilder();
+        try (Scanner scanner = new Scanner(process.getInputStream())) {
+            while (scanner.hasNextLine()) {
+                String line = scanner.nextLine();
+                if (Log.isVerboseMode()) {
+                    System.out.println(line);
+                }
+                output.append(line).append(NL);
+            }
+        }
+        int exitCode = process.waitFor();
+        if (exitCode == 0) {
+            return;
+        }
+        if (!Log.isVerboseMode() && output.length() > 0) {
+            Log.w(TAG, output.toString().trim());
+        }
+        if (isIncompatibleInstallError(output.toString())) {
+            Log.w(TAG, "Existing ARUT client is incompatible (signature mismatch or downgrade); "
+                    + "uninstalling and reinstalling...");
+            cmdUninstall(serial);
+            execAdb(serial, "install", "-r", apkPath);
+            return;
+        }
+        throw new CommandExecutionException(command, exitCode);
     }
 
     private static void cmdUninstall(String serial) throws InterruptedException, IOException, CommandExecutionException {
@@ -323,11 +366,55 @@ public final class Main {
     }
 
     private static void cmdRun(String serial, String dnsServers, String routes, int port) throws IOException {
-        // start in parallel so that the relay server is ready when the client connects
-        asyncStart(serial, dnsServers, routes, port);
+        RelayStats stats = new RelayStats(port);
+        activeStats = stats;
+        if (serial != null) {
+            stats.setDevice(serial);
+        }
+        Log.enableStatusDisplay();
+        // Monitor device connect/disconnect so unplugging and replugging USB automatically
+        // re-establishes the adb reverse tunnel and restarts the client if needed.
+        Thread monitorThread = new Thread(() -> {
+            AdbMonitor adbMonitor = new AdbMonitor(getAdbPath(), new AdbMonitor.AdbDevicesCallback() {
+                private String activeSerial;
+                private boolean sawInitial;
+
+                @Override
+                public synchronized void onNewDeviceConnected(String detectedSerial) {
+                    if (serial != null) {
+                        if (!serial.equals(detectedSerial)) {
+                            return;
+                        }
+                    } else if (activeSerial == null) {
+                        activeSerial = detectedSerial;
+                    } else {
+                        return;
+                    }
+                    stats.setDevice(detectedSerial);
+                    if (sawInitial) {
+                        stats.setPhase(RelayStats.StatusPhase.RECONNECTING);
+                        Log.i(TAG, "Device " + detectedSerial + " reconnected; restoring tunnel and client...");
+                    } else {
+                        sawInitial = true;
+                    }
+                    asyncStart(detectedSerial, dnsServers, routes, port);
+                }
+
+                @Override
+                public synchronized void onDeviceDisconnected(String detectedSerial) {
+                    if (detectedSerial.equals(activeSerial)) {
+                        activeSerial = null;
+                    }
+                }
+            });
+            adbMonitor.monitor();
+        });
+        monitorThread.setDaemon(true);
+        monitorThread.start();
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             // executed on Ctrl+C
+            Log.finishStatus();
             try {
                 cmdStop(serial);
             } catch (Exception e) {
@@ -353,37 +440,54 @@ public final class Main {
     @SuppressWarnings("checkstyle:MagicNumber")
     private static void cmdStart(String serial, String dnsServers, String routes, int port) throws InterruptedException, IOException,
             CommandExecutionException {
+        RelayStats stats = activeStats;
+        if (stats != null) {
+            stats.setPhase(RelayStats.StatusPhase.CHECKING);
+        }
         if (mustInstallClient(serial)) {
+            if (stats != null) {
+                stats.setPhase(RelayStats.StatusPhase.INSTALLING);
+            }
             cmdInstall(serial);
             // wait a bit after the app is installed so that intent actions are correctly registered
             Thread.sleep(500); // ms
         }
 
+        if (stats != null && stats.getConnectedClients() == 0) {
+            stats.setPhase(RelayStats.StatusPhase.STARTING);
+        }
         Log.i(TAG, "Starting client...");
-        cmdTunnel(serial, port);
-
-        // Keep cellular network interface active in background to satisfy Play Store/DownloadManager
         try {
-            execAdb(serial, "shell", "settings", "put", "global", "mobile_data_always_on", "1");
-            execAdb(serial, "shell", "svc", "data", "enable");
-        } catch (Exception e) {
-            Log.d(TAG, "Cannot enable mobile_data_always_on", e);
-        }
+            cmdTunnel(serial, port);
 
-        List<String> cmd = new ArrayList<>();
-        Collections.addAll(cmd, "shell", "am", "start", "-a", "com.tkno.arut.START", "-n",
-                "com.tkno.arut/.ArutActivity");
-        if (dnsServers != null) {
-            Collections.addAll(cmd, "--esa", "dnsServers", dnsServers);
+            // Keep cellular network interface active in background to satisfy Play Store/DownloadManager
+            try {
+                execAdb(serial, "shell", "settings", "put", "global", "mobile_data_always_on", "1");
+                execAdb(serial, "shell", "svc", "data", "enable");
+            } catch (Exception e) {
+                Log.d(TAG, "Cannot enable mobile_data_always_on", e);
+            }
+
+            List<String> cmd = new ArrayList<>();
+            Collections.addAll(cmd, "shell", "am", "start", "-a", "com.tkno.arut.START", "-n",
+                    "com.tkno.arut/.ArutActivity");
+            if (dnsServers != null) {
+                Collections.addAll(cmd, "--esa", "dnsServers", dnsServers);
+            }
+            if (routes != null) {
+                Collections.addAll(cmd, "--esa", "routes", routes);
+            }
+            execAdb(serial, cmd);
+        } catch (Exception e) {
+            if (stats != null) {
+                stats.setPhase(RelayStats.StatusPhase.IDLE);
+            }
+            throw e;
         }
-        if (routes != null) {
-            Collections.addAll(cmd, "--esa", "routes", routes);
-        }
-        execAdb(serial, cmd);
     }
 
     private static void cmdAutostart(final String dnsServers, final String routes, int port) {
-        AdbMonitor adbMonitor = new AdbMonitor((serial) -> {
+        AdbMonitor adbMonitor = new AdbMonitor(getAdbPath(), (serial) -> {
             asyncStart(serial, dnsServers, routes, port);
         });
         adbMonitor.monitor();
@@ -407,7 +511,48 @@ public final class Main {
 
     private static void cmdRelay(int port) throws IOException {
         Log.i(TAG, "Starting relay server on port " + port + "...");
-        new Relay(port).run();
+        RelayStats stats = activeStats;
+        if (stats == null) {
+            stats = new RelayStats(port);
+            activeStats = stats;
+        }
+        final RelayStats relayStats = stats;
+        boolean statusEnabled = Log.enableStatusDisplay();
+        if (statusEnabled) {
+            final long[] lastSample = new long[SAMPLE_ARRAY_LEN];
+            final double[] speeds = new double[SPEED_ARRAY_LEN];
+            Runnable onTick = () -> {
+                long now = System.nanoTime();
+                RelayStats.Snapshot curr = relayStats.snapshot();
+                if (lastSample[0] == 0L) {
+                    lastSample[0] = now;
+                    lastSample[1] = curr.getRxBytes();
+                    lastSample[2] = curr.getTxBytes();
+                } else {
+                    double elapsed = (now - lastSample[0]) / NANOS_PER_SECOND;
+                    if (elapsed >= SPEED_SAMPLE_INTERVAL_SECS) {
+                        speeds[0] = Math.max(0L, curr.getRxBytes() - lastSample[1]) / elapsed;
+                        speeds[1] = Math.max(0L, curr.getTxBytes() - lastSample[2]) / elapsed;
+                        lastSample[0] = now;
+                        lastSample[1] = curr.getRxBytes();
+                        lastSample[2] = curr.getTxBytes();
+                    }
+                }
+                if (curr.getConnectedClients() == 0) {
+                    speeds[0] = 0.0;
+                    speeds[1] = 0.0;
+                }
+                String[] lines = RelayStats.formatLines(VERSION, curr, speeds[0], speeds[1]);
+                Log.updateStatus(lines);
+            };
+            try {
+                new Relay(port, relayStats, onTick).run();
+            } finally {
+                Log.finishStatus();
+            }
+        } else {
+            new Relay(port, relayStats, null).run();
+        }
     }
 
     private static void asyncStart(String serial, String dnsServers, String routes, int port) {
@@ -415,6 +560,10 @@ public final class Main {
             try {
                 cmdStart(serial, dnsServers, routes, port);
             } catch (Exception e) {
+                RelayStats stats = activeStats;
+                if (stats != null) {
+                    stats.setPhase(RelayStats.StatusPhase.IDLE);
+                }
                 Log.e(TAG, "Cannot start client", e);
             }
         }).start();
@@ -443,10 +592,28 @@ public final class Main {
     private static void execSync(List<String> command) throws InterruptedException, IOException, CommandExecutionException {
         Log.d(TAG, "Execute: " + command);
         ProcessBuilder processBuilder = new ProcessBuilder(command);
-        processBuilder.redirectOutput(ProcessBuilder.Redirect.INHERIT).redirectError(ProcessBuilder.Redirect.INHERIT);
+        if (Log.isVerboseMode()) {
+            processBuilder.redirectOutput(ProcessBuilder.Redirect.INHERIT).redirectError(ProcessBuilder.Redirect.INHERIT);
+            Process process = processBuilder.start();
+            int exitCode = process.waitFor();
+            if (exitCode != 0) {
+                throw new CommandExecutionException(command, exitCode);
+            }
+            return;
+        }
+        processBuilder.redirectErrorStream(true);
         Process process = processBuilder.start();
+        StringBuilder output = new StringBuilder();
+        try (Scanner scanner = new Scanner(process.getInputStream())) {
+            while (scanner.hasNextLine()) {
+                output.append(scanner.nextLine()).append(NL);
+            }
+        }
         int exitCode = process.waitFor();
         if (exitCode != 0) {
+            if (output.length() > 0) {
+                Log.e(TAG, output.toString().trim());
+            }
             throw new CommandExecutionException(command, exitCode);
         }
     }
@@ -486,6 +653,9 @@ public final class Main {
             builder.append(commands[i].command);
         }
         builder.append(") ...").append(NL);
+        builder.append("Global options:").append(NL)
+                .append("  -v, --verbose").append(NL)
+                .append("      Show detailed raw logs and disable the live status lines.").append(NL);
 
         for (Command command : commands) {
             builder.append(NL);
@@ -523,16 +693,36 @@ public final class Main {
     }
 
     public static void main(String... args) throws Exception {
-        if (args.length == 0) {
+        boolean verbose = false;
+        List<String> filteredArgs = new ArrayList<>();
+        for (String arg : args) {
+            if ("-v".equals(arg) || "--verbose".equals(arg)) {
+                verbose = true;
+            } else {
+                filteredArgs.add(arg);
+            }
+        }
+        Log.setThreshold(verbose ? Log.Level.DEBUG : Log.Level.INFO);
+
+        if (filteredArgs.isEmpty()) {
             printUsage();
             return;
         }
 
-        String cmd = args[0];
+        String cmd = filteredArgs.get(0);
+        if ("-h".equals(cmd) || "--help".equals(cmd)) {
+            printUsage();
+            return;
+        }
+        String[] commandArgs = filteredArgs.subList(1, filteredArgs.size()).toArray(new String[0]);
         for (Command command : Command.values()) {
             if (cmd.equals(command.command)) {
-                // forget args[0] containing the command name
-                String[] commandArgs = Arrays.copyOfRange(args, 1, args.length);
+                for (String arg : commandArgs) {
+                    if ("-h".equals(arg) || "--help".equals(arg)) {
+                        printCommandUsage(command);
+                        return;
+                    }
+                }
 
                 CommandLineArguments arguments;
                 try {
@@ -549,7 +739,7 @@ public final class Main {
         }
 
         if ("rt".equals(cmd)) {
-            Log.e(TAG, "The 'rt' command has been renamed to 'run'. Try 'are run' instead.");
+            Log.e(TAG, "The 'rt' command has been renamed to 'run'. Try 'arut run' instead.");
             printCommandUsage(Command.RUN);
         } else {
             Log.e(TAG, "Unknown command: " + cmd);

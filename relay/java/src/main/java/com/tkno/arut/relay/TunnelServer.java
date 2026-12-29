@@ -34,8 +34,14 @@ public class TunnelServer {
     private static final String TAG = TunnelServer.class.getSimpleName();
 
     private final List<Client> clients = new ArrayList<>();
+    private final RelayStats stats;
 
     public TunnelServer(int port, Selector selector) throws IOException {
+        this(port, selector, new RelayStats(port));
+    }
+
+    public TunnelServer(int port, Selector selector, RelayStats stats) throws IOException {
+        this.stats = stats;
         ServerSocketChannel serverSocketChannel = ServerSocketChannel.open();
         serverSocketChannel.configureBlocking(false);
         // ServerSocketChannel.bind() requires API 24
@@ -54,15 +60,20 @@ public class TunnelServer {
 
     private void acceptClient(Selector selector, ServerSocketChannel serverSocketChannel) throws IOException {
         SocketChannel socketChannel = serverSocketChannel.accept();
+        if (socketChannel == null) {
+            return;
+        }
         socketChannel.configureBlocking(false);
         // will register the socket on the selector
-        Client client = new Client(selector, socketChannel, this::removeClient);
+        Client client = new Client(selector, socketChannel, this::removeClient, stats);
         clients.add(client);
+        stats.clientConnected();
         Log.i(TAG, "Client #" + client.getId() + " connected");
     }
 
     private void removeClient(Client client) {
         clients.remove(client);
+        stats.clientDisconnected();
         Log.i(TAG, "Client #" + client.getId() + " disconnected");
     }
 

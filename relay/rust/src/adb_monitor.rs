@@ -27,6 +27,7 @@ const TAG: &str = "AdbMonitor";
 
 pub trait AdbMonitorCallback {
     fn on_new_device_connected(&self, serial: &str);
+    fn on_device_disconnected(&self, _serial: &str) {}
 }
 
 impl<F> AdbMonitorCallback for F
@@ -38,6 +39,7 @@ where
     }
 }
 pub struct AdbMonitor {
+    adb_path: String,
     callback: Box<dyn AdbMonitorCallback>,
     buf: ByteBuffer,
     connected_devices: Vec<String>,
@@ -45,12 +47,13 @@ pub struct AdbMonitor {
 
 impl AdbMonitor {
     const TRACK_DEVICES_REQUEST: &'static [u8] = b"0012host:track-devices";
-    const BUFFER_SIZE: usize = 1024;
+    const BUFFER_SIZE: usize = 4096;
     const RETRY_DELAY_ADB_DAEMON_OK: u64 = 1000;
     const RETRY_DELAY_ADB_DAEMON_KO: u64 = 5000;
 
-    pub fn new(callback: Box<dyn AdbMonitorCallback>) -> Self {
+    pub fn new(adb_path: String, callback: Box<dyn AdbMonitorCallback>) -> Self {
         Self {
+            adb_path,
             callback,
             buf: ByteBuffer::new(Self::BUFFER_SIZE),
             connected_devices: Vec::new(),
@@ -61,7 +64,10 @@ impl AdbMonitor {
         loop {
             if let Err(err) = self.track_devices() {
                 error!(target: TAG, "Failed to monitor adb devices: {}", err);
-                Self::repair_adb_daemon();
+                for serial in self.connected_devices.drain(..) {
+                    self.callback.on_device_disconnected(serial.as_str());
+                }
+                self.repair_adb_daemon();
             }
         }
     }
@@ -80,12 +86,15 @@ impl AdbMonitor {
                 self.handle_packet(packet.as_str());
             }
         }
-        Ok(())
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ADB daemon rejected host:track-devices request",
+        ))
     }
 
     fn consume_okay(&mut self, stream: &mut TcpStream) -> io::Result<bool> {
         while self.buf.peek().len() < 4 {
-            self.buf.read_from(stream)?;
+            self.fill_buffer_from(stream)?;
         }
         let ok = b"OKAY" == &self.buf.peek()[0..4];
         self.buf.consume(4);
@@ -139,7 +148,7 @@ impl AdbMonitor {
             //  - the device with serial 0123456789abcdef is connected
             //  - the device with serial fedcba9876543210 is unauthorized
             let len = Self::parse_length(&input[0..4])?;
-            if len > Self::BUFFER_SIZE as u32 {
+            if len > (Self::BUFFER_SIZE - 4) as u32 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!("Packet size should not be that big: {}", len),
@@ -156,6 +165,11 @@ impl AdbMonitor {
 
     fn handle_packet(&mut self, packet: &str) {
         let current_connected_devices = self.parse_connected_devices(packet);
+        for serial in &self.connected_devices {
+            if !current_connected_devices.contains(serial) {
+                self.callback.on_device_disconnected(serial.as_str());
+            }
+        }
         for serial in &current_connected_devices {
             if !self.connected_devices.contains(serial) {
                 self.callback.on_new_device_connected(serial.as_str());
@@ -197,18 +211,18 @@ impl AdbMonitor {
         })
     }
 
-    fn repair_adb_daemon() {
-        if Self::start_adb_daemon() {
+    fn repair_adb_daemon(&self) {
+        if self.start_adb_daemon() {
             thread::sleep(Duration::from_millis(Self::RETRY_DELAY_ADB_DAEMON_OK));
         } else {
             thread::sleep(Duration::from_millis(Self::RETRY_DELAY_ADB_DAEMON_KO));
         }
     }
 
-    fn start_adb_daemon() -> bool {
+    fn start_adb_daemon(&self) -> bool {
         info!(target: TAG, "Restarting adb daemon");
-        match process::Command::new("adb")
-            .args(&["start-server"])
+        match process::Command::new(&self.adb_path)
+            .args(["start-server"])
             .status()
         {
             Ok(exit_status) => {
@@ -305,7 +319,7 @@ mod tests {
         let serial = Rc::new(RefCell::new(None));
         let serial_clone = serial.clone();
 
-        let mut monitor = AdbMonitor::new(Box::new(move |serial: &str| {
+        let mut monitor = AdbMonitor::new("adb".to_string(), Box::new(move |serial: &str| {
             serial_clone.replace(Some(serial.to_string()));
         }));
         monitor.handle_packet("0123456789ABCDEF\tdevice\n");
@@ -318,7 +332,7 @@ mod tests {
         let serial = Rc::new(RefCell::new(None));
         let serial_clone = serial.clone();
 
-        let mut monitor = AdbMonitor::new(Box::new(move |serial: &str| {
+        let mut monitor = AdbMonitor::new("adb".to_string(), Box::new(move |serial: &str| {
             serial_clone.replace(Some(serial.to_string()));
         }));
         monitor.handle_packet("0123456789ABCDEF\toffline\n");
@@ -331,7 +345,7 @@ mod tests {
         let serials = Rc::new(RefCell::new(Vec::new()));
         let serials_clone = serials.clone();
 
-        let mut monitor = AdbMonitor::new(Box::new(move |serial: &str| {
+        let mut monitor = AdbMonitor::new("adb".to_string(), Box::new(move |serial: &str| {
             serials_clone.borrow_mut().push(serial.to_string());
         }));
         monitor.handle_packet("0123456789ABCDEF\tdevice\nFEDCBA9876543210\tdevice\n");
@@ -347,7 +361,7 @@ mod tests {
         let serials = Rc::new(RefCell::new(Vec::new()));
         let serials_clone = serials.clone();
 
-        let mut monitor = AdbMonitor::new(Box::new(move |serial: &str| {
+        let mut monitor = AdbMonitor::new("adb".to_string(), Box::new(move |serial: &str| {
             serials_clone.borrow_mut().push(serial.to_string());
         }));
         monitor.handle_packet("0123456789ABCDEF\tdevice\nFEDCBA9876543210\tdevice\n");
@@ -359,5 +373,39 @@ mod tests {
         assert_eq!("0123456789ABCDEF", vec[0]);
         assert_eq!("FEDCBA9876543210", vec[1]);
         assert_eq!("FEDCBA9876543210", vec[2]);
+    }
+
+    #[test]
+    fn test_rejects_oversized_packet_length() {
+        let len = (AdbMonitor::BUFFER_SIZE - 3) as u32;
+        let header = format!("{:04x}", len);
+        let err = AdbMonitor::available_packet_length(header.as_bytes()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn test_disconnect_and_reconnect_callbacks() {
+        struct RecordingCallback {
+            events: Rc<RefCell<Vec<String>>>,
+        }
+        impl AdbMonitorCallback for RecordingCallback {
+            fn on_new_device_connected(&self, serial: &str) {
+                self.events.borrow_mut().push(format!("+{}", serial));
+            }
+            fn on_device_disconnected(&self, serial: &str) {
+                self.events.borrow_mut().push(format!("-{}", serial));
+            }
+        }
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut monitor = AdbMonitor::new(
+            "adb".to_string(),
+            Box::new(RecordingCallback {
+                events: events.clone(),
+            }),
+        );
+        monitor.handle_packet("DEV1\tdevice\n");
+        monitor.handle_packet("");
+        monitor.handle_packet("DEV1\tdevice\n");
+        assert_eq!(*events.borrow(), vec!["+DEV1", "-DEV1", "+DEV1"]);
     }
 }
