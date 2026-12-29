@@ -18,7 +18,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Determine release version
         id: ver
@@ -46,10 +46,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -102,7 +102,7 @@ jobs:
           fi
 
       - name: Upload internal APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arut-apk
           path: staging-apk/arut.apk
@@ -114,10 +114,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -130,7 +130,7 @@ jobs:
           ../../application/gradlew checkstyleMain checkstyleTest test assembleRelease --no-daemon
 
       - name: Upload internal JAR artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arut-jar
           path: relay/java/build/libs/arut.jar
@@ -155,16 +155,16 @@ jobs:
             tag: macos64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download APK artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: arut-apk
           path: artifacts
 
       - name: Download JAR artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: arut-jar
           path: artifacts
@@ -243,7 +243,7 @@ jobs:
           fi
 
       - name: Upload platform ZIP archives
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.platform }}
           path: dist/*.zip
@@ -258,7 +258,7 @@ jobs:
       contents: write
     steps:
       - name: Download packaged ZIP archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           merge-multiple: true
@@ -279,7 +279,7 @@ jobs:
           fi
 
       - name: Create or update GitHub Release with ZIP bundles
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: ARUT ${{ needs.meta.outputs.version }}
           fail_on_unmatched_files: true
