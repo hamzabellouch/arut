@@ -60,7 +60,7 @@ jobs:
           SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           if [[ -x "$SDK_MANAGER" ]]; then
             yes | "$SDK_MANAGER" --licenses >/dev/null || true
-            "$SDK_MANAGER" "platforms;android-37" "build-tools;36.0.0"
+            "$SDK_MANAGER" "platforms;android-37.0" "build-tools;36.0.0"
           else
             echo "::warning::sdkmanager not found at ${SDK_MANAGER}; relying on preinstalled SDK packages."
           fi
